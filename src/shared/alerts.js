@@ -1,0 +1,151 @@
+import { ALARM_NAMES, DEFAULT_ALERT_SETTINGS } from './constants.js';
+import { getKstParts, scheduleSlotToEpochMs } from './time-utils.js';
+
+export function buildAlertId(channelId, programKey, startTime = null) {
+  return `${channelId}::${programKey}::${startTime || 'any'}`;
+}
+
+export function createAlertRule({
+  channelId,
+  programKey,
+  title,
+  startTime = null,
+  homepageUrl = null,
+  notify = true,
+  autoSwitch = false,
+  enabled = true,
+}) {
+  return {
+    id: buildAlertId(channelId, programKey, startTime),
+    channelId,
+    programKey,
+    title: String(title || '').trim() || programKey,
+    startTime: startTime ? String(startTime).trim() : null,
+    homepageUrl: homepageUrl || null,
+    notify: Boolean(notify),
+    autoSwitch: Boolean(autoSwitch),
+    enabled: Boolean(enabled),
+    createdAt: Date.now(),
+  };
+}
+
+export function toggleAlertRule(alerts, input) {
+  const list = Array.isArray(alerts) ? [...alerts] : [];
+  const id = buildAlertId(input.channelId, input.programKey, input.startTime);
+  const idx = list.findIndex((item) => item.id === id);
+
+  if (idx !== -1) {
+    const [removed] = list.splice(idx, 1);
+    return { alerts: list, added: false, rule: removed };
+  }
+
+  const rule = createAlertRule(input);
+  list.push(rule);
+  return { alerts: list, added: true, rule };
+}
+
+export function findMatchingRule(alerts, channelId, programKey, startTime = null) {
+  if (!Array.isArray(alerts)) return null;
+  if (startTime) {
+    const exactId = buildAlertId(channelId, programKey, startTime);
+    const exact = alerts.find((r) => r.id === exactId);
+    if (exact) return exact;
+  }
+  const anyId = buildAlertId(channelId, programKey, null);
+  return alerts.find((r) => r.id === anyId || (r.channelId === channelId && r.programKey === programKey && !r.startTime)) || null;
+}
+
+export function matchRuleToSlot(rule, slot, channelId) {
+  if (!rule || rule.enabled === false) return false;
+  if (rule.channelId !== channelId) return false;
+  if (!slot || slot.programKey !== rule.programKey) return false;
+  if (rule.startTime && rule.startTime !== slot.start) return false;
+  return true;
+}
+
+export function computeUpcomingTriggers({
+  rules,
+  schedulesByChannel,
+  broadcastDateKey,
+  leadMinutes = 0,
+  firedAlerts = {},
+  nowMs = Date.now(),
+}) {
+  if (!Array.isArray(rules) || rules.length === 0) return [];
+
+  const safeLeadMin = Math.max(0, Number(leadMinutes) || 0);
+  const triggers = [];
+  const seenFiredKeys = new Set();
+
+  for (const rule of rules) {
+    if (!rule || rule.enabled === false) continue;
+    if (!rule.notify && !rule.autoSwitch) continue;
+
+    const schedule = schedulesByChannel?.[rule.channelId];
+    if (!Array.isArray(schedule) || schedule.length === 0) continue;
+
+    for (const slot of schedule) {
+      if (!matchRuleToSlot(rule, slot, rule.channelId)) continue;
+
+      const startEpochMs = scheduleSlotToEpochMs(broadcastDateKey, slot.start);
+      if (startEpochMs === null) continue;
+
+      const rawTriggerMs = startEpochMs - safeLeadMin * 60 * 1000;
+      const firedKey = `${broadcastDateKey}::${rule.id}::${slot.start}`;
+
+      if (firedAlerts[firedKey] || seenFiredKeys.has(firedKey)) continue;
+      // Ignore triggers that already passed more than 30s ago (or program started > 60s ago)
+      if (rawTriggerMs < nowMs - 30_000) continue;
+      if (startEpochMs < nowMs - 60_000) continue;
+
+      seenFiredKeys.add(firedKey);
+      triggers.push({
+        alarmName: `${ALARM_NAMES.PROGRAM_ALERT_PREFIX}${firedKey}`,
+        firedKey,
+        when: Math.max(nowMs + 500, rawTriggerMs),
+        startEpochMs,
+        leadMinutes: safeLeadMin,
+        rule,
+        slot,
+      });
+    }
+  }
+
+  triggers.sort((a, b) => a.when - b.when);
+  return triggers;
+}
+
+export function shouldAutoSwitch({ rule, alertSettings = DEFAULT_ALERT_SETTINGS, isPlaying, currentChannelId }) {
+  if (!rule || rule.enabled === false || !rule.autoSwitch) {
+    return false;
+  }
+  if (isPlaying && currentChannelId === rule.channelId) {
+    return false;
+  }
+  const mode = alertSettings?.autoSwitchMode || DEFAULT_ALERT_SETTINGS.autoSwitchMode;
+  if (mode === 'always') {
+    return true;
+  }
+  return Boolean(isPlaying);
+}
+
+export function pruneFiredAlerts(firedAlerts, currentBroadcastDateKey) {
+  if (!firedAlerts || typeof firedAlerts !== 'object') return {};
+
+  const match = String(currentBroadcastDateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return { ...firedAlerts };
+
+  const curUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const minUtc = curUtc - 24 * 60 * 60 * 1000; // Keep yesterday + today
+  const minParts = getKstParts(minUtc);
+  const minKey = `${minParts.year}-${String(minParts.month).padStart(2, '0')}-${String(minParts.day).padStart(2, '0')}`;
+
+  const next = {};
+  for (const [key, ts] of Object.entries(firedAlerts)) {
+    const datePart = key.split('::')[0];
+    if (datePart >= minKey) {
+      next[key] = ts;
+    }
+  }
+  return next;
+}

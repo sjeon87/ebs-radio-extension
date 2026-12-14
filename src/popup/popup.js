@@ -1,0 +1,795 @@
+import { CHANNELS, MESSAGE_TYPES, TARGETS } from '../shared/constants.js';
+import { getApi, openTab, sendMessage } from '../shared/browser-api.js';
+import { findMatchingRule } from '../shared/alerts.js';
+import {
+  findCurrentAndNextProgram,
+  formatCompactTime,
+  formatCountdown,
+  formatDisplayTime,
+} from '../shared/time-utils.js';
+
+const THEME_ORDER = ['system', 'light', 'dark'];
+const THEME_ICONS = { system: '◐', light: '☀', dark: '☾' };
+const THEME_LABELS = { system: '시스템 테마', light: '라이트 테마', dark: '다크 테마' };
+
+const state = {
+  full: null,
+  selectedChannel: 'radio',
+  activeTab: 'schedule',
+  sleepDrawerOpen: false,
+  schedules: {},
+  scheduleLoading: false,
+  hasScrolledSchedule: {},
+};
+
+const els = {
+  app: document.getElementById('app'),
+  statusBadge: document.getElementById('status-badge'),
+  btnSleepToggle: document.getElementById('btn-sleep-toggle'),
+  sleepBadgeText: document.getElementById('sleep-badge-text'),
+  btnRefresh: document.getElementById('btn-refresh'),
+  btnTheme: document.getElementById('btn-theme'),
+  themeIcon: document.getElementById('theme-icon'),
+  cardRadio: document.getElementById('channel-card-radio'),
+  cardIradio: document.getElementById('channel-card-iradio'),
+  titleRadio: document.getElementById('channel-title-radio'),
+  titleIradio: document.getElementById('channel-title-iradio'),
+  heroThumb: document.getElementById('hero-thumb'),
+  heroTitle: document.getElementById('hero-title'),
+  heroSubtitle: document.getElementById('hero-subtitle'),
+  heroTime: document.getElementById('hero-time'),
+  heroHosts: document.getElementById('hero-hosts'),
+  heroProgressFill: document.getElementById('hero-progress-fill'),
+  heroNext: document.getElementById('hero-next'),
+  heroRemaining: document.getElementById('hero-remaining'),
+  btnHeroAlert: document.getElementById('btn-hero-alert'),
+  btnHeroHome: document.getElementById('btn-hero-home'),
+  errorBanner: document.getElementById('error-banner'),
+  errorText: document.getElementById('error-text'),
+  btnRetry: document.getElementById('btn-retry'),
+  btnPlay: document.getElementById('btn-play'),
+  playBtnIcon: document.getElementById('play-btn-icon'),
+  playBtnLabel: document.getElementById('play-btn-label'),
+  btnMute: document.getElementById('btn-mute'),
+  muteIcon: document.getElementById('mute-icon'),
+  volumeSlider: document.getElementById('volume-slider'),
+  volumeLabel: document.getElementById('volume-label'),
+  btnOnairWeb: document.getElementById('btn-onair-web'),
+  sleepDrawer: document.getElementById('sleep-drawer'),
+  sleepStatusText: document.getElementById('sleep-status-text'),
+  tabBtnSchedule: document.getElementById('tab-btn-schedule'),
+  tabBtnAlerts: document.getElementById('tab-btn-alerts'),
+  alertsCountBadge: document.getElementById('alerts-count-badge'),
+  panelSchedule: document.getElementById('panel-schedule'),
+  panelAlerts: document.getElementById('panel-alerts'),
+  scheduleChannelLabel: document.getElementById('schedule-channel-label'),
+  scheduleDateLabel: document.getElementById('schedule-date-label'),
+  campaignFilterWrap: document.getElementById('campaign-filter-wrap'),
+  chkHideCampaigns: document.getElementById('chk-hide-campaigns'),
+  btnJumpOnair: document.getElementById('btn-jump-onair'),
+  scheduleList: document.getElementById('schedule-list'),
+  selectLeadMinutes: document.getElementById('select-lead-minutes'),
+  selectAutoswitchMode: document.getElementById('select-autoswitch-mode'),
+  btnTestNotif: document.getElementById('btn-test-notif'),
+  alertsList: document.getElementById('alerts-list'),
+  toast: document.getElementById('toast'),
+};
+
+let toastTimer = null;
+function showToast(message) {
+  els.toast.textContent = message;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.hidden = true;
+  }, 2200);
+}
+
+async function callBg(type, payload = {}) {
+  const res = await sendMessage({
+    target: TARGETS.BACKGROUND,
+    type,
+    payload,
+  });
+  if (!res?.ok) {
+    throw new Error(res?.error || '요청 처리 중 오류가 발생했습니다.');
+  }
+  return res.data;
+}
+
+function isAudioActive(audio) {
+  return audio?.status === 'playing' || audio?.status === 'loading' || audio?.status === 'reconnecting';
+}
+
+function applyTheme(theme) {
+  const val = THEME_ORDER.includes(theme) ? theme : 'system';
+  document.documentElement.setAttribute('data-theme', val);
+  els.themeIcon.textContent = THEME_ICONS[val];
+  els.btnTheme.title = `테마 전환 (현재: ${THEME_LABELS[val]})`;
+}
+
+function renderStatusBadge(audio) {
+  const status = audio?.status || 'idle';
+  els.statusBadge.className = 'status-badge';
+  if (status === 'playing') {
+    els.statusBadge.classList.add('status-playing');
+    els.statusBadge.textContent = 'ON AIR';
+  } else if (status === 'loading' || status === 'reconnecting') {
+    els.statusBadge.classList.add('status-loading');
+    els.statusBadge.textContent = status === 'reconnecting' ? '재연결 중' : '연결 중';
+  } else if (status === 'error') {
+    els.statusBadge.classList.add('status-error');
+    els.statusBadge.textContent = '연결 오류';
+  } else {
+    els.statusBadge.classList.add('status-idle');
+    els.statusBadge.textContent = '대기 중';
+  }
+}
+
+function renderChannelCards() {
+  const full = state.full;
+  if (!full) return;
+
+  const playingChannel = isAudioActive(full.audio) ? full.audio.channelId : null;
+  const radioNp = full.nowPlaying?.radio;
+  const iradioNp = full.nowPlaying?.iradio;
+
+  els.titleRadio.textContent = radioNp?.title || 'EBS FM';
+  els.titleIradio.textContent = iradioNp?.title || '반디 외국어 전문';
+
+  els.cardRadio.classList.toggle('selected', state.selectedChannel === 'radio');
+  els.cardIradio.classList.toggle('selected', state.selectedChannel === 'iradio');
+
+  els.cardRadio.classList.toggle('live', playingChannel === 'radio');
+  els.cardIradio.classList.toggle('live', playingChannel === 'iradio');
+
+  els.app.setAttribute('data-channel', state.selectedChannel);
+}
+
+function renderHero() {
+  const full = state.full;
+  if (!full) return;
+
+  const chId = state.selectedChannel;
+  const ch = CHANNELS[chId];
+  const np = full.nowPlaying?.[chId];
+  const scheduleEntry = state.schedules[chId];
+  const scheduleItems = scheduleEntry?.items || [];
+  const timing = findCurrentAndNextProgram(scheduleItems, np, Date.now());
+
+  const title = np?.title || timing.current?.title || ch.name;
+  const subTitle = np?.subTitle || timing.current?.subTitle || ch.subtitle;
+  const startStr = np?.start || timing.current?.start || '--:--';
+  const endStr = np?.end || timing.current?.end || timing.next?.start || '--:--';
+  const programKey = np?.programKey || timing.current?.programKey || chId;
+
+  els.heroTitle.textContent = title;
+  els.heroTitle.title = title;
+  els.heroSubtitle.textContent = subTitle;
+  els.heroSubtitle.title = subTitle;
+  els.heroTime.textContent = `${startStr} ~ ${endStr}`;
+  els.heroHosts.textContent = np?.hosts ? `진행: ${np.hosts}` : '';
+
+  const thumbUrl = np?.thumbnailUrl || '../icons/icon128.png';
+  if (els.heroThumb.dataset.src !== thumbUrl) {
+    els.heroThumb.dataset.src = thumbUrl;
+    els.heroThumb.src = thumbUrl;
+  }
+
+  els.heroProgressFill.style.width = `${timing.progressPercent}%`;
+  if (timing.next) {
+    const nextTime = formatCompactTime(timing.next.start).text;
+    els.heroNext.textContent = `다음: ${nextTime} ${timing.next.title}`;
+  } else {
+    els.heroNext.textContent = scheduleItems.length > 0 ? '오늘 마지막 방송' : '편성표 로딩 중...';
+  }
+  els.heroRemaining.textContent =
+    timing.remainingMs > 0 ? `${Math.ceil(timing.remainingMs / 60_000)}분 남음` : '';
+
+  const matchedRule = findMatchingRule(full.alerts, chId, programKey, np?.start || timing.current?.start);
+  els.btnHeroAlert.classList.toggle('alert-on', Boolean(matchedRule));
+  els.btnHeroAlert.textContent = matchedRule?.autoSwitch ? '🔔⚡' : '🔔';
+  els.btnHeroAlert.title = matchedRule
+    ? '관심 방송 등록됨 (클릭하여 해제)'
+    : '현재 방송 시작 알림 등록';
+
+  const homeUrl = np?.homepageUrl || timing.current?.homepageUrl || ch.onairPageUrl;
+  els.btnHeroHome.dataset.url = homeUrl;
+}
+
+function renderControls() {
+  const full = state.full;
+  if (!full) return;
+
+  const audio = full.audio;
+  const activeOnSelected = isAudioActive(audio) && audio.channelId === state.selectedChannel;
+
+  els.btnPlay.classList.toggle('is-playing', activeOnSelected);
+  if (audio.status === 'loading' && activeOnSelected) {
+    els.playBtnIcon.textContent = '⏳';
+    els.playBtnLabel.textContent = '연결 중';
+  } else if (audio.status === 'reconnecting' && activeOnSelected) {
+    els.playBtnIcon.textContent = '↻';
+    els.playBtnLabel.textContent = '재연결';
+  } else if (activeOnSelected) {
+    els.playBtnIcon.textContent = '■';
+    els.playBtnLabel.textContent = '정지하기';
+  } else {
+    els.playBtnIcon.textContent = '▶';
+    els.playBtnLabel.textContent = isAudioActive(audio) ? '채널 전환' : '청취하기';
+  }
+
+  const volPct = Math.round((audio.volume ?? 0.85) * 100);
+  if (document.activeElement !== els.volumeSlider) {
+    els.volumeSlider.value = String(volPct);
+  }
+  els.volumeLabel.textContent = `${volPct}%`;
+  els.muteIcon.textContent = audio.muted || volPct === 0 ? '🔇' : volPct < 45 ? '🔉' : '🔊';
+
+  if (audio.status === 'error' && audio.errorMessage) {
+    els.errorText.textContent = audio.errorMessage;
+    els.errorBanner.hidden = false;
+  } else {
+    els.errorBanner.hidden = true;
+  }
+}
+
+function renderSleepTimer() {
+  const full = state.full;
+  if (!full) return;
+
+  const endMs = full.sleepTimerEnd;
+  const now = Date.now();
+  const active = Boolean(endMs && endMs > now);
+
+  els.btnSleepToggle.classList.toggle('active', active);
+  if (active) {
+    const countdown = formatCountdown(endMs - now);
+    els.sleepBadgeText.hidden = false;
+    els.sleepBadgeText.textContent = countdown;
+    els.sleepStatusText.textContent = `${countdown} 후 종료`;
+  } else {
+    els.sleepBadgeText.hidden = true;
+    els.sleepBadgeText.textContent = '';
+    els.sleepStatusText.textContent = '꺼짐';
+  }
+
+  const mode = active ? full.sleepTimerMode : null;
+  els.sleepDrawer.querySelectorAll('.chip-btn').forEach((btn) => {
+    const btnMode = btn.dataset.sleepMode || (btn.dataset.sleepMinutes ? `${btn.dataset.sleepMinutes}m` : null);
+    btn.classList.toggle('active', Boolean(mode && btnMode === mode));
+  });
+}
+
+function renderSchedule() {
+  const full = state.full;
+  if (!full) return;
+
+  const chId = state.selectedChannel;
+  const ch = CHANNELS[chId];
+  const np = full.nowPlaying?.[chId];
+  const entry = state.schedules[chId];
+
+  els.scheduleChannelLabel.textContent = `${ch.name} 편성표`;
+  els.scheduleDateLabel.textContent = entry?.dateKey || full.broadcastDateKey || '';
+  els.campaignFilterWrap.hidden = chId !== 'iradio';
+  els.chkHideCampaigns.checked = Boolean(full.hideCampaigns);
+
+  if (state.scheduleLoading && !entry) {
+    els.scheduleList.innerHTML = '';
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = '편성표를 불러오는 중...';
+    els.scheduleList.appendChild(empty);
+    return;
+  }
+
+  const allItems = entry?.items || [];
+  if (allItems.length === 0) {
+    els.scheduleList.innerHTML = '';
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = '표시할 편성표가 없습니다.';
+    els.scheduleList.appendChild(empty);
+    return;
+  }
+
+  const timing = findCurrentAndNextProgram(allItems, np, Date.now());
+  const hideCampaigns = chId === 'iradio' && Boolean(full.hideCampaigns);
+
+  const fragment = document.createDocumentFragment();
+  let currentRowEl = null;
+
+  allItems.forEach((item, index) => {
+    const isCurrent = index === timing.currentIndex;
+    if (hideCampaigns && item.isCampaign && !isCurrent) {
+      return;
+    }
+
+    const row = document.createElement('div');
+    row.className = 'schedule-row';
+    if (isCurrent) {
+      row.classList.add('is-current');
+      currentRowEl = row;
+    }
+    if (item.isCampaign) {
+      row.classList.add('is-campaign');
+    }
+
+    const timeCol = document.createElement('div');
+    timeCol.className = 'schedule-time-col';
+    const timeFormatted = formatCompactTime(item.start);
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'schedule-time';
+    timeSpan.textContent = timeFormatted.text;
+    timeCol.appendChild(timeSpan);
+
+    if (timeFormatted.isNextDay) {
+      const nextDay = document.createElement('span');
+      nextDay.className = 'next-day-tag';
+      nextDay.textContent = '익일';
+      timeCol.appendChild(nextDay);
+    }
+    if (isCurrent) {
+      const onair = document.createElement('span');
+      onair.className = 'onair-tag';
+      onair.textContent = 'ON';
+      timeCol.appendChild(onair);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'schedule-body';
+
+    const titleLine = document.createElement('div');
+    titleLine.className = 'schedule-title-line';
+    if (item.homepageUrl) {
+      const linkBtn = document.createElement('button');
+      linkBtn.type = 'button';
+      linkBtn.className = 'schedule-link';
+      linkBtn.textContent = item.title;
+      linkBtn.title = `${item.title} 홈페이지 열기`;
+      linkBtn.addEventListener('click', () => openTab(item.homepageUrl));
+      titleLine.appendChild(linkBtn);
+    } else {
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'schedule-title';
+      titleSpan.textContent = item.title;
+      titleLine.appendChild(titleSpan);
+    }
+    body.appendChild(titleLine);
+
+    if (item.subTitle) {
+      const sub = document.createElement('div');
+      sub.className = 'schedule-sub';
+      sub.textContent = item.subTitle;
+      sub.title = item.subTitle;
+      body.appendChild(sub);
+    }
+
+    const bellBtn = document.createElement('button');
+    bellBtn.type = 'button';
+    bellBtn.className = 'bell-btn';
+    const matched = findMatchingRule(full.alerts, chId, item.programKey, item.start);
+    bellBtn.classList.toggle('active', Boolean(matched));
+    bellBtn.textContent = matched?.autoSwitch ? '🔔⚡' : '🔔';
+    bellBtn.title = matched
+      ? '관심 방송 알림 해제'
+      : `${formatDisplayTime(item.start)} ${item.title} 시작 알림 등록`;
+    bellBtn.addEventListener('click', () => {
+      handleToggleAlert({
+        channelId: chId,
+        programKey: item.programKey,
+        title: item.title,
+        startTime: item.start,
+        homepageUrl: item.homepageUrl,
+      });
+    });
+
+    row.append(timeCol, body, bellBtn);
+    fragment.appendChild(row);
+  });
+
+  els.scheduleList.innerHTML = '';
+  els.scheduleList.appendChild(fragment);
+
+  if (currentRowEl && !state.hasScrolledSchedule[chId]) {
+    state.hasScrolledSchedule[chId] = true;
+    requestAnimationFrame(() => {
+      currentRowEl.scrollIntoView({ block: 'center' });
+    });
+  }
+}
+
+function renderAlerts() {
+  const full = state.full;
+  if (!full) return;
+
+  const alerts = full.alerts || [];
+  const settings = full.alertSettings || { leadMinutes: 0, autoSwitchMode: 'playing_only' };
+
+  els.alertsCountBadge.textContent = String(alerts.length);
+  els.selectLeadMinutes.value = String(settings.leadMinutes ?? 0);
+  els.selectAutoswitchMode.value = settings.autoSwitchMode || 'playing_only';
+
+  els.alertsList.innerHTML = '';
+  if (alerts.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = '등록된 관심 방송이 없습니다. 편성표나 현재 방송 카드의 🔔 버튼으로 추가하세요.';
+    els.alertsList.appendChild(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const rule of alerts) {
+    const row = document.createElement('div');
+    row.className = 'alert-row';
+
+    const info = document.createElement('div');
+    info.className = 'alert-row-info';
+
+    const top = document.createElement('div');
+    top.className = 'alert-row-top';
+
+    const chPill = document.createElement('span');
+    chPill.className = `alert-ch-pill ${rule.channelId}`;
+    chPill.textContent = CHANNELS[rule.channelId]?.badgeText || rule.channelId;
+
+    const timeText = document.createElement('span');
+    timeText.className = 'alert-time-text';
+    timeText.textContent = rule.startTime ? formatDisplayTime(rule.startTime) : '모든 시간';
+
+    top.append(chPill, timeText);
+
+    const titleText = document.createElement('div');
+    titleText.className = 'alert-title-text';
+    titleText.textContent = rule.title;
+    titleText.title = rule.title;
+
+    info.append(top, titleText);
+
+    const actions = document.createElement('div');
+    actions.className = 'alert-row-actions';
+
+    const notifyBtn = document.createElement('button');
+    notifyBtn.type = 'button';
+    notifyBtn.className = `toggle-pill ${rule.notify ? 'on' : ''}`;
+    notifyBtn.textContent = '🔔 알림';
+    notifyBtn.title = '시작 알림 켜기/끄기';
+    notifyBtn.addEventListener('click', () => {
+      updateAlertRule(rule.id, { notify: !rule.notify });
+    });
+
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = `toggle-pill ${rule.autoSwitch ? 'on' : ''}`;
+    autoBtn.textContent = '⚡ 자동전환';
+    autoBtn.title = '방송 시작 시 자동으로 해당 채널로 전환';
+    autoBtn.addEventListener('click', () => {
+      updateAlertRule(rule.id, { autoSwitch: !rule.autoSwitch });
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'del-btn';
+    delBtn.textContent = '✕';
+    delBtn.title = '관심 방송 삭제';
+    delBtn.addEventListener('click', () => {
+      deleteAlertRule(rule.id);
+    });
+
+    actions.append(notifyBtn, autoBtn, delBtn);
+    row.append(info, actions);
+    fragment.appendChild(row);
+  }
+
+  els.alertsList.appendChild(fragment);
+}
+
+function renderAll() {
+  if (!state.full) return;
+  applyTheme(state.full.theme);
+  renderStatusBadge(state.full.audio);
+  renderChannelCards();
+  renderHero();
+  renderControls();
+  renderSleepTimer();
+  renderSchedule();
+  renderAlerts();
+}
+
+async function ensureScheduleLoaded(channelId, force = false) {
+  if (!force && state.schedules[channelId]) return;
+  state.scheduleLoading = true;
+  renderSchedule();
+  try {
+    const entry = await callBg(MESSAGE_TYPES.GET_SCHEDULE, { channelId, force });
+    state.schedules[channelId] = entry;
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    state.scheduleLoading = false;
+    renderHero();
+    renderSchedule();
+  }
+}
+
+async function handleToggleAlert(input) {
+  try {
+    const res = await callBg(MESSAGE_TYPES.TOGGLE_ALERT, input);
+    state.full = res;
+    renderAll();
+    if (res.toggleResult?.added) {
+      showToast(`'${input.title}' 알림이 등록되었습니다.`);
+    } else {
+      showToast(`'${input.title}' 알림이 해제되었습니다.`);
+    }
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function updateAlertRule(id, patch) {
+  try {
+    state.full = await callBg(MESSAGE_TYPES.UPDATE_ALERT, { id, patch });
+    renderAll();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function deleteAlertRule(id) {
+  try {
+    state.full = await callBg(MESSAGE_TYPES.DELETE_ALERT, { id });
+    renderAll();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function setActiveTab(tabName) {
+  state.activeTab = tabName;
+  const isSchedule = tabName === 'schedule';
+  els.tabBtnSchedule.classList.toggle('active', isSchedule);
+  els.tabBtnAlerts.classList.toggle('active', !isSchedule);
+  els.panelSchedule.hidden = !isSchedule;
+  els.panelAlerts.hidden = isSchedule;
+}
+
+function bindEvents() {
+  els.heroThumb.addEventListener('error', () => {
+    els.heroThumb.src = '../icons/icon128.png';
+  });
+
+  [els.cardRadio, els.cardIradio].forEach((card) => {
+    card.addEventListener('click', async () => {
+      const chId = card.dataset.channel;
+      if (state.selectedChannel === chId) return;
+      state.selectedChannel = chId;
+      state.hasScrolledSchedule[chId] = false;
+      renderChannelCards();
+      renderHero();
+      renderControls();
+      renderSchedule();
+      ensureScheduleLoaded(chId);
+      try {
+        state.full = await callBg(MESSAGE_TYPES.SWITCH_CHANNEL, { channelId: chId });
+        renderAll();
+      } catch (error) {
+        showToast(error.message);
+      }
+    });
+  });
+
+  els.btnPlay.addEventListener('click', async () => {
+    try {
+      const audio = state.full?.audio;
+      const activeOnSelected = isAudioActive(audio) && audio.channelId === state.selectedChannel;
+      if (activeOnSelected) {
+        state.full = await callBg(MESSAGE_TYPES.STOP);
+      } else {
+        state.full = await callBg(MESSAGE_TYPES.PLAY, { channelId: state.selectedChannel });
+      }
+      renderAll();
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  els.btnRetry.addEventListener('click', async () => {
+    try {
+      state.full = await callBg(MESSAGE_TYPES.PLAY, { channelId: state.selectedChannel });
+      renderAll();
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  els.btnMute.addEventListener('click', async () => {
+    try {
+      const nextMuted = !state.full?.audio?.muted;
+      state.full = await callBg(MESSAGE_TYPES.SET_MUTE, { muted: nextMuted });
+      renderControls();
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  let volumeTimer = null;
+  els.volumeSlider.addEventListener('input', () => {
+    const pct = Number(els.volumeSlider.value);
+    els.volumeLabel.textContent = `${pct}%`;
+    clearTimeout(volumeTimer);
+    volumeTimer = setTimeout(() => {
+      callBg(MESSAGE_TYPES.SET_VOLUME, { volume: pct / 100 })
+        .then((res) => {
+          state.full = res;
+          renderControls();
+        })
+        .catch(() => {});
+    }, 60);
+  });
+
+  els.btnRefresh.addEventListener('click', async () => {
+    try {
+      state.full = await callBg(MESSAGE_TYPES.REFRESH_INFO);
+      await ensureScheduleLoaded(state.selectedChannel, true);
+      renderAll();
+      showToast('방송 정보를 새로고침했습니다.');
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  els.btnTheme.addEventListener('click', async () => {
+    const cur = state.full?.theme || 'system';
+    const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
+    applyTheme(next);
+    try {
+      state.full = await callBg(MESSAGE_TYPES.UPDATE_UI_PREFS, { theme: next });
+      showToast(`${THEME_LABELS[next]} 적용`);
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  els.btnSleepToggle.addEventListener('click', () => {
+    state.sleepDrawerOpen = !state.sleepDrawerOpen;
+    els.sleepDrawer.hidden = !state.sleepDrawerOpen;
+  });
+
+  els.sleepDrawer.querySelectorAll('.chip-btn').forEach((chip) => {
+    chip.addEventListener('click', async () => {
+      try {
+        if (chip.dataset.sleepClear) {
+          state.full = await callBg(MESSAGE_TYPES.CLEAR_SLEEP_TIMER);
+          showToast('취침 타이머가 해제되었습니다.');
+        } else if (chip.dataset.sleepMode === 'program_end') {
+          state.full = await callBg(MESSAGE_TYPES.SET_SLEEP_TIMER, { untilProgramEnd: true });
+          showToast('현재 방송 종료 시 자동 정지됩니다.');
+        } else if (chip.dataset.sleepMinutes) {
+          const minutes = Number(chip.dataset.sleepMinutes);
+          state.full = await callBg(MESSAGE_TYPES.SET_SLEEP_TIMER, { minutes });
+          showToast(`${minutes}분 후 서서히 종료됩니다.`);
+        }
+        renderSleepTimer();
+      } catch (error) {
+        showToast(error.message);
+      }
+    });
+  });
+
+  els.btnHeroHome.addEventListener('click', () => {
+    const url = els.btnHeroHome.dataset.url;
+    if (url) openTab(url);
+  });
+
+  els.btnOnairWeb.addEventListener('click', () => {
+    const ch = CHANNELS[state.selectedChannel];
+    if (ch?.onairPageUrl) openTab(ch.onairPageUrl);
+  });
+
+  els.btnHeroAlert.addEventListener('click', () => {
+    const chId = state.selectedChannel;
+    const np = state.full?.nowPlaying?.[chId];
+    const scheduleItems = state.schedules[chId]?.items || [];
+    const timing = findCurrentAndNextProgram(scheduleItems, np, Date.now());
+    const startTime = np?.start || timing.current?.start || null;
+    const title = np?.title || timing.current?.title || CHANNELS[chId].name;
+    const programKey = np?.programKey || timing.current?.programKey || chId;
+    const homepageUrl = np?.homepageUrl || timing.current?.homepageUrl || null;
+
+    handleToggleAlert({
+      channelId: chId,
+      programKey,
+      title,
+      startTime,
+      homepageUrl,
+    });
+  });
+
+  els.tabBtnSchedule.addEventListener('click', () => setActiveTab('schedule'));
+  els.tabBtnAlerts.addEventListener('click', () => setActiveTab('alerts'));
+
+  els.chkHideCampaigns.addEventListener('change', async () => {
+    try {
+      state.full = await callBg(MESSAGE_TYPES.UPDATE_UI_PREFS, {
+        hideCampaigns: els.chkHideCampaigns.checked,
+      });
+      renderSchedule();
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  els.btnJumpOnair.addEventListener('click', () => {
+    const currentRow = els.scheduleList.querySelector('.schedule-row.is-current');
+    if (currentRow) {
+      currentRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  });
+
+  els.selectLeadMinutes.addEventListener('change', async () => {
+    try {
+      state.full = await callBg(MESSAGE_TYPES.UPDATE_ALERT_SETTINGS, {
+        leadMinutes: Number(els.selectLeadMinutes.value),
+      });
+      renderAlerts();
+      showToast('알림 시점이 저장되었습니다.');
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  els.selectAutoswitchMode.addEventListener('change', async () => {
+    try {
+      state.full = await callBg(MESSAGE_TYPES.UPDATE_ALERT_SETTINGS, {
+        autoSwitchMode: els.selectAutoswitchMode.value,
+      });
+      renderAlerts();
+      showToast('자동 전환 설정이 저장되었습니다.');
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  els.btnTestNotif.addEventListener('click', async () => {
+    try {
+      await callBg(MESSAGE_TYPES.TEST_NOTIFICATION, { channelId: state.selectedChannel });
+      showToast('테스트 알림을 보냈습니다.');
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  const api = getApi();
+  api.runtime.onMessage.addListener((message) => {
+    if (message?.target === TARGETS.POPUP && message.type === MESSAGE_TYPES.STATE_UPDATED) {
+      state.full = message.payload;
+      renderAll();
+    }
+  });
+}
+
+async function init() {
+  bindEvents();
+  try {
+    const full = await callBg(MESSAGE_TYPES.GET_FULL_STATE);
+    state.full = full;
+    state.selectedChannel = isAudioActive(full.audio)
+      ? full.audio.channelId
+      : full.lastChannel || 'radio';
+    renderAll();
+    await ensureScheduleLoaded(state.selectedChannel);
+  } catch (error) {
+    showToast(error.message);
+  }
+
+  setInterval(() => {
+    if (!state.full) return;
+    renderSleepTimer();
+    renderHero();
+  }, 1000);
+}
+
+init();

@@ -1,0 +1,16 @@
+{
+  "name": "ebs-radio-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "EBS 라디오 (EBS FM, 반디 외국어 전문) 실시간 청취 및 관심 방송 알림 브라우저 확장 프로그램",
+  "scripts": {
+    "icons": "python3 scripts/generate-icons.py",
+    "build": "node scripts/build.mjs",
+    "package": "node scripts/build.mjs --zip",
+    "test": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "hls.js": "^1.7.5"
+  }
+}
