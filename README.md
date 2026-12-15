@@ -2,6 +2,8 @@
 
 **EBS FM (104.5 MHz)** 과 **반디 외국어 전문 (인터넷 전용)** 두 채널을 브라우저 백그라운드에서 안정적으로 청취하고, 오늘 편성표 확인·관심 방송 시작 알림·자동 채널 전환까지 제공하는 브라우저 확장 프로그램입니다.
 
+👉 **[Chrome 웹 스토어에서 설치하기](https://chromewebstore.google.com/detail/ebs-%EB%9D%BC%EB%94%94%EC%98%A4-%ED%94%8C%EB%A0%88%EC%9D%B4%EC%96%B4-fm-%C2%B7-%EB%B0%98%EB%94%94/ekgpbkoejfinnnjelbckffjpcdeokjjg?hl=ko)**
+
 - **Chromium 계열 (Chrome / Brave / Edge / Arc / Whale)**: Manifest V3 + `chrome.offscreen` 백그라운드 오디오 엔진 (`dist/chromium`)
 - **Firefox**: Manifest V2 + Persistent Background Page 오디오 엔진 (`dist/firefox`)
 
@@ -43,6 +45,11 @@ npm run icons
 ## 브라우저 설치 방법
 
 ### Chrome / Brave / Edge 등 Chromium 계열
+
+#### Chrome 웹 스토어에서 설치 (권장)
+- [Chrome 웹 스토어 - EBS 라디오 플레이어 (FM · 반디)](https://chromewebstore.google.com/detail/ebs-%EB%9D%BC%EB%94%94%EC%98%A4-%ED%94%8C%EB%A0%88%EC%9D%B4%EC%96%B4-fm-%C2%B7-%EB%B0%98%EB%94%94/ekgpbkoejfinnnjelbckffjpcdeokjjg?hl=ko) 페이지에서 **Chrome에 추가**를 클릭합니다.
+
+#### 수동 설치 (직접 빌드한 경우)
 1. 주소창에 `chrome://extensions` (Edge: `edge://extensions`, Brave: `brave://extensions`)를 엽니다.
 2. 우측 상단의 **개발자 모드(Developer mode)**를 켭니다.
 3. **압축해제된 확장 프로그램을 로드합니다(Load unpacked)**를 클릭하고 `dist/chromium` 폴더를 선택합니다.
