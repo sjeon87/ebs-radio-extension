@@ -67,3 +67,11 @@ npm run icons
 ```bash
 npm test
 ```
+
+## 후원
+
+이 확장 프로그램이 도움이 되었다면 커피 한 잔으로 응원해 주세요!
+
+<a href="https://buymeacoffee.com/lungo" target="_blank" rel="noopener noreferrer">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="40" />
+</a>

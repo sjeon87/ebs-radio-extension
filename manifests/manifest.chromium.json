@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "EBS 라디오 플레이어 (FM · 반디)",
   "short_name": "EBS 라디오",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "EBS FM과 반디 외국어 전문 채널을 브라우저 백그라운드에서 실시간 청취하고, 오늘 편성표 확인 및 관심 방송 알림·자동 전환을 제공합니다.",
   "icons": {
     "16": "icons/icon16.png",

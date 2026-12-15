@@ -11,6 +11,7 @@ import {
 const THEME_ORDER = ['system', 'light', 'dark'];
 const THEME_ICONS = { system: '◐', light: '☀', dark: '☾' };
 const THEME_LABELS = { system: '시스템 테마', light: '라이트 테마', dark: '다크 테마' };
+const BUY_ME_A_COFFEE_URL = 'https://buymeacoffee.com/lungo';
 
 const state = {
   full: null,
@@ -72,6 +73,7 @@ const els = {
   selectAutoswitchMode: document.getElementById('select-autoswitch-mode'),
   btnTestNotif: document.getElementById('btn-test-notif'),
   alertsList: document.getElementById('alerts-list'),
+  btnBmc: document.getElementById('btn-bmc'),
   toast: document.getElementById('toast'),
 };
 
@@ -760,6 +762,10 @@ function bindEvents() {
     } catch (error) {
       showToast(error.message);
     }
+  });
+
+  els.btnBmc.addEventListener('click', () => {
+    openTab(BUY_ME_A_COFFEE_URL);
   });
 
   const api = getApi();
