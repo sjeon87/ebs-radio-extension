@@ -1,5 +1,33 @@
-import { ALARM_NAMES, DEFAULT_ALERT_SETTINGS } from './constants.js';
-import { getKstParts, scheduleSlotToEpochMs } from './time-utils.js';
+import { ALARM_NAMES, CHANNEL_ORDER, DEFAULT_ALERT_SETTINGS } from './constants.js';
+import { getKstParts, parseHhmmToMinutes, scheduleSlotToEpochMs } from './time-utils.js';
+
+const BROADCAST_DAY_START_MINUTES = 5 * 60;
+const MINUTES_PER_DAY = 24 * 60;
+
+export function getAlertSortMinutes(startTime) {
+  const mins = parseHhmmToMinutes(startTime);
+  if (mins === null) return Number.POSITIVE_INFINITY;
+  return mins < BROADCAST_DAY_START_MINUTES ? mins + MINUTES_PER_DAY : mins;
+}
+
+export function sortAlertRules(alerts) {
+  if (!Array.isArray(alerts)) return [];
+  return [...alerts].sort((a, b) => {
+    const timeDiff = getAlertSortMinutes(a?.startTime) - getAlertSortMinutes(b?.startTime);
+    if (timeDiff !== 0) return timeDiff;
+
+    const chA = CHANNEL_ORDER.indexOf(a?.channelId);
+    const chB = CHANNEL_ORDER.indexOf(b?.channelId);
+    const normChA = chA === -1 ? Number.MAX_SAFE_INTEGER : chA;
+    const normChB = chB === -1 ? Number.MAX_SAFE_INTEGER : chB;
+    if (normChA !== normChB) return normChA - normChB;
+
+    const titleDiff = String(a?.title || '').localeCompare(String(b?.title || ''), 'ko');
+    if (titleDiff !== 0) return titleDiff;
+
+    return (Number(a?.createdAt) || 0) - (Number(b?.createdAt) || 0);
+  });
+}
 
 export function buildAlertId(channelId, programKey, startTime = null) {
   return `${channelId}::${programKey}::${startTime || 'any'}`;
@@ -36,12 +64,12 @@ export function toggleAlertRule(alerts, input) {
 
   if (idx !== -1) {
     const [removed] = list.splice(idx, 1);
-    return { alerts: list, added: false, rule: removed };
+    return { alerts: sortAlertRules(list), added: false, rule: removed };
   }
 
   const rule = createAlertRule(input);
   list.push(rule);
-  return { alerts: list, added: true, rule };
+  return { alerts: sortAlertRules(list), added: true, rule };
 }
 
 export function findMatchingRule(alerts, channelId, programKey, startTime = null) {

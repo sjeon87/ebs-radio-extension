@@ -18,6 +18,7 @@ import {
   computeUpcomingTriggers,
   pruneFiredAlerts,
   shouldAutoSwitch,
+  sortAlertRules,
 } from '../shared/alerts.js';
 import { formatDisplayTime, getBroadcastDateKey } from '../shared/time-utils.js';
 
@@ -34,7 +35,9 @@ export async function getAlertStorageState() {
   });
 
   return {
-    alerts: Array.isArray(stored[STORAGE_KEYS.alerts]) ? stored[STORAGE_KEYS.alerts] : [],
+    alerts: Array.isArray(stored[STORAGE_KEYS.alerts])
+      ? sortAlertRules(stored[STORAGE_KEYS.alerts])
+      : [],
     alertSettings: {
       ...DEFAULT_ALERT_SETTINGS,
       ...(stored[STORAGE_KEYS.alertSettings] || {}),

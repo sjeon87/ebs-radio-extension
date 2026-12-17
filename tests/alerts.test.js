@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   computeUpcomingTriggers,
   createAlertRule,
+  getAlertSortMinutes,
   pruneFiredAlerts,
   shouldAutoSwitch,
+  sortAlertRules,
   toggleAlertRule,
 } from '../src/shared/alerts.js';
 import { scheduleSlotToEpochMs } from '../src/shared/time-utils.js';
@@ -149,4 +151,68 @@ test('pruneFiredAlerts retains yesterday and today only', () => {
     '2026-12-15',
   );
   assert.deepEqual(Object.keys(pruned), ['2026-12-14::b::07:00', '2026-12-15::c::07:00']);
+});
+
+test('sortAlertRules orders by EBS broadcast day time (05:00..28:59), then channel, then title, with any-time last', () => {
+  assert.equal(getAlertSortMinutes('05:00'), 300);
+  assert.equal(getAlertSortMinutes('23:50'), 1430);
+  assert.equal(getAlertSortMinutes('00:20'), 1460);
+  assert.equal(getAlertSortMinutes('25:20'), 1520);
+  assert.equal(getAlertSortMinutes(null), Number.POSITIVE_INFINITY);
+
+  const input = [
+    createAlertRule({ channelId: 'iradio', programKey: 'anyprog', title: '모든 시간 방송', startTime: null }),
+    createAlertRule({ channelId: 'radio', programKey: 'late', title: '심야 방송', startTime: '25:20' }),
+    createAlertRule({ channelId: 'iradio', programKey: 'evening', title: '저녁 중국어', startTime: '19:20' }),
+    createAlertRule({ channelId: 'iradio', programKey: 'jp', title: '초급 일본어', startTime: '07:40' }),
+    createAlertRule({ channelId: 'radio', programKey: 'midnight', title: '자정 영어', startTime: '00:20' }),
+    createAlertRule({ channelId: 'radio', programKey: 'powere', title: 'Power English', startTime: '07:40' }),
+    createAlertRule({ channelId: 'radio', programKey: 'early', title: 'Start English', startTime: '05:00' }),
+  ];
+  const snapshotBefore = input.map((r) => r.id);
+
+  const sorted = sortAlertRules(input);
+
+  // Original input array is not mutated
+  assert.deepEqual(input.map((r) => r.id), snapshotBefore);
+
+  assert.deepEqual(
+    sorted.map((r) => `${r.channelId}:${r.startTime || 'any'}:${r.programKey}`),
+    [
+      'radio:05:00:early',
+      'radio:07:40:powere',
+      'iradio:07:40:jp',
+      'iradio:19:20:evening',
+      'radio:00:20:midnight',
+      'radio:25:20:late',
+      'iradio:any:anyprog',
+    ],
+  );
+});
+
+test('toggleAlertRule keeps alerts sorted by broadcast time when adding out of order', () => {
+  let alerts = [];
+  alerts = toggleAlertRule(alerts, {
+    channelId: 'radio',
+    programKey: 'morning',
+    title: '모닝 스페셜',
+    startTime: '08:00',
+  }).alerts;
+  alerts = toggleAlertRule(alerts, {
+    channelId: 'iradio',
+    programKey: 'night',
+    title: '심야 어학',
+    startTime: '24:20',
+  }).alerts;
+  alerts = toggleAlertRule(alerts, {
+    channelId: 'radio',
+    programKey: 'start',
+    title: 'Start English',
+    startTime: '07:00',
+  }).alerts;
+
+  assert.deepEqual(
+    alerts.map((r) => r.startTime),
+    ['07:00', '08:00', '24:20'],
+  );
 });

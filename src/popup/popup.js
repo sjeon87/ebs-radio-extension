@@ -1,6 +1,6 @@
 import { CHANNELS, MESSAGE_TYPES, TARGETS } from '../shared/constants.js';
 import { getApi, openTab, sendMessage } from '../shared/browser-api.js';
-import { findMatchingRule } from '../shared/alerts.js';
+import { findMatchingRule, sortAlertRules } from '../shared/alerts.js';
 import {
   findCurrentAndNextProgram,
   formatCompactTime,
@@ -455,7 +455,7 @@ function renderAlerts() {
   const full = state.full;
   if (!full) return;
 
-  const alerts = full.alerts || [];
+  const alerts = sortAlertRules(full.alerts || []);
   const settings = full.alertSettings || { leadMinutes: 0, autoSwitchMode: 'playing_only' };
 
   els.alertsCountBadge.textContent = String(alerts.length);
