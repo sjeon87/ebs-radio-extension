@@ -13,6 +13,13 @@ const THEME_ICONS = { system: '◐', light: '☀', dark: '☾' };
 const THEME_LABELS = { system: '시스템 테마', light: '라이트 테마', dark: '다크 테마' };
 const BUY_ME_A_COFFEE_URL = 'https://buymeacoffee.com/lungo';
 
+const urlParams = new URLSearchParams(window.location.search);
+const isWindowMode = urlParams.get('mode') === 'window';
+const initialChannelParam = urlParams.get('channel');
+const initialTabParam = urlParams.get('tab');
+
+document.documentElement.setAttribute('data-view', isWindowMode ? 'window' : 'popup');
+
 const state = {
   full: null,
   selectedChannel: 'radio',
@@ -21,6 +28,8 @@ const state = {
   schedules: {},
   scheduleLoading: false,
   hasScrolledSchedule: {},
+  lastRenderedCurrentSlotKey: null,
+  lastBackgroundSyncAt: 0,
 };
 
 const els = {
@@ -31,6 +40,7 @@ const els = {
   btnRefresh: document.getElementById('btn-refresh'),
   btnTheme: document.getElementById('btn-theme'),
   themeIcon: document.getElementById('theme-icon'),
+  btnPopout: document.getElementById('btn-popout'),
   cardRadio: document.getElementById('channel-card-radio'),
   cardIradio: document.getElementById('channel-card-iradio'),
   titleRadio: document.getElementById('channel-title-radio'),
@@ -112,19 +122,42 @@ function applyTheme(theme) {
 
 function renderStatusBadge(audio) {
   const status = audio?.status || 'idle';
+  const ch = audio?.channelId ? CHANNELS[audio.channelId] : null;
   els.statusBadge.className = 'status-badge';
   if (status === 'playing') {
     els.statusBadge.classList.add('status-playing');
-    els.statusBadge.textContent = 'ON AIR';
+    els.statusBadge.textContent = ch ? `${ch.shortLabel} ON AIR` : 'ON AIR';
+    els.statusBadge.title = ch ? `[${ch.name}] 청취 중` : '청취 중';
   } else if (status === 'loading' || status === 'reconnecting') {
     els.statusBadge.classList.add('status-loading');
     els.statusBadge.textContent = status === 'reconnecting' ? '재연결 중' : '연결 중';
+    els.statusBadge.title = ch ? `[${ch.name}] 연결 중` : '연결 중';
   } else if (status === 'error') {
     els.statusBadge.classList.add('status-error');
     els.statusBadge.textContent = '연결 오류';
+    els.statusBadge.title = audio?.errorMessage || '연결 오류';
   } else {
     els.statusBadge.classList.add('status-idle');
     els.statusBadge.textContent = '대기 중';
+    els.statusBadge.title = '대기 중';
+  }
+}
+
+function updateWindowTitle() {
+  if (!isWindowMode) return;
+  const audio = state.full?.audio;
+  const ch = audio?.channelId ? CHANNELS[audio.channelId] : null;
+  if (isAudioActive(audio) && ch) {
+    const np = state.full?.nowPlaying?.[audio.channelId];
+    if (audio.status === 'playing') {
+      document.title = np?.title
+        ? `${ch.shortLabel} · ${np.title} - EBS 라디오`
+        : `${ch.name} - EBS 라디오`;
+    } else {
+      document.title = `${ch.name} 연결 중... - EBS 라디오`;
+    }
+  } else {
+    document.title = 'EBS 라디오';
   }
 }
 
@@ -263,6 +296,21 @@ function renderSleepTimer() {
   });
 }
 
+function scrollScheduleRowIntoView(rowEl, { smooth = false } = {}) {
+  if (!rowEl || !els.scheduleList) return;
+  const list = els.scheduleList;
+  const listRect = list.getBoundingClientRect();
+  const rowRect = rowEl.getBoundingClientRect();
+  const targetTop =
+    list.scrollTop + (rowRect.top - listRect.top) - (list.clientHeight - rowRect.height) / 2;
+  const clampedTop = Math.max(0, Math.min(targetTop, Math.max(0, list.scrollHeight - list.clientHeight)));
+  if (smooth && typeof list.scrollTo === 'function') {
+    list.scrollTo({ top: clampedTop, behavior: 'smooth' });
+  } else {
+    list.scrollTop = clampedTop;
+  }
+}
+
 function renderSchedule() {
   const full = state.full;
   if (!full) return;
@@ -297,6 +345,7 @@ function renderSchedule() {
   }
 
   const timing = findCurrentAndNextProgram(allItems, np, Date.now());
+  state.lastRenderedCurrentSlotKey = `${chId}:${timing.currentIndex}`;
   const hideCampaigns = chId === 'iradio' && Boolean(full.hideCampaigns);
 
   const fragment = document.createDocumentFragment();
@@ -397,7 +446,7 @@ function renderSchedule() {
   if (currentRowEl && !state.hasScrolledSchedule[chId]) {
     state.hasScrolledSchedule[chId] = true;
     requestAnimationFrame(() => {
-      currentRowEl.scrollIntoView({ block: 'center' });
+      scrollScheduleRowIntoView(currentRowEl);
     });
   }
 }
@@ -492,6 +541,7 @@ function renderAll() {
   if (!state.full) return;
   applyTheme(state.full.theme);
   renderStatusBadge(state.full.audio);
+  updateWindowTitle();
   renderChannelCards();
   renderHero();
   renderControls();
@@ -558,28 +608,55 @@ function setActiveTab(tabName) {
   els.panelAlerts.hidden = isSchedule;
 }
 
+async function selectChannelView(chId, { syncBg = true } = {}) {
+  if (!CHANNELS[chId] || state.selectedChannel === chId) return;
+  state.selectedChannel = chId;
+  state.hasScrolledSchedule[chId] = false;
+  renderChannelCards();
+  renderHero();
+  renderControls();
+  renderSchedule();
+  ensureScheduleLoaded(chId);
+
+  if (!syncBg) return;
+  try {
+    if (!isAudioActive(state.full?.audio)) {
+      state.full = await callBg(MESSAGE_TYPES.UPDATE_UI_PREFS, { lastChannel: chId });
+    } else {
+      state.full = await callBg(MESSAGE_TYPES.GET_FULL_STATE);
+    }
+    state.lastBackgroundSyncAt = Date.now();
+    renderAll();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
 function bindEvents() {
   els.heroThumb.addEventListener('error', () => {
     els.heroThumb.src = '../icons/icon128.png';
   });
 
-  [els.cardRadio, els.cardIradio].forEach((card) => {
-    card.addEventListener('click', async () => {
-      const chId = card.dataset.channel;
-      if (state.selectedChannel === chId) return;
-      state.selectedChannel = chId;
-      state.hasScrolledSchedule[chId] = false;
-      renderChannelCards();
-      renderHero();
-      renderControls();
-      renderSchedule();
-      ensureScheduleLoaded(chId);
+  if (els.btnPopout) {
+    els.btnPopout.hidden = isWindowMode;
+    els.btnPopout.addEventListener('click', async () => {
       try {
-        state.full = await callBg(MESSAGE_TYPES.SWITCH_CHANNEL, { channelId: chId });
-        renderAll();
+        await callBg(MESSAGE_TYPES.OPEN_POPOUT_WINDOW, {
+          channelId: state.selectedChannel,
+          tab: state.activeTab,
+        });
+        if (!isWindowMode) {
+          window.close();
+        }
       } catch (error) {
         showToast(error.message);
       }
+    });
+  }
+
+  [els.cardRadio, els.cardIradio].forEach((card) => {
+    card.addEventListener('click', () => {
+      selectChannelView(card.dataset.channel);
     });
   });
 
@@ -600,7 +677,8 @@ function bindEvents() {
 
   els.btnRetry.addEventListener('click', async () => {
     try {
-      state.full = await callBg(MESSAGE_TYPES.PLAY, { channelId: state.selectedChannel });
+      const retryChannel = state.full?.audio?.channelId || state.selectedChannel;
+      state.full = await callBg(MESSAGE_TYPES.PLAY, { channelId: retryChannel });
       renderAll();
     } catch (error) {
       showToast(error.message);
@@ -727,7 +805,7 @@ function bindEvents() {
   els.btnJumpOnair.addEventListener('click', () => {
     const currentRow = els.scheduleList.querySelector('.schedule-row.is-current');
     if (currentRow) {
-      currentRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scrollScheduleRowIntoView(currentRow, { smooth: true });
     }
   });
 
@@ -770,21 +848,46 @@ function bindEvents() {
 
   const api = getApi();
   api.runtime.onMessage.addListener((message) => {
-    if (message?.target === TARGETS.POPUP && message.type === MESSAGE_TYPES.STATE_UPDATED) {
+    if (message?.target !== TARGETS.POPUP) return;
+    if (message.type === MESSAGE_TYPES.STATE_UPDATED) {
       state.full = message.payload;
+      state.lastBackgroundSyncAt = Date.now();
       renderAll();
+      const loadedEntry = state.schedules[state.selectedChannel];
+      if (
+        loadedEntry?.dateKey &&
+        state.full?.broadcastDateKey &&
+        loadedEntry.dateKey !== state.full.broadcastDateKey
+      ) {
+        ensureScheduleLoaded(state.selectedChannel, true);
+      }
+    } else if (message.type === MESSAGE_TYPES.SYNC_POPOUT_VIEW && isWindowMode) {
+      const { channelId, tab } = message.payload || {};
+      if (channelId && CHANNELS[channelId]) {
+        selectChannelView(channelId, { syncBg: false });
+      }
+      if (tab === 'schedule' || tab === 'alerts') {
+        setActiveTab(tab);
+      }
     }
   });
 }
 
 async function init() {
   bindEvents();
+  if (initialTabParam === 'schedule' || initialTabParam === 'alerts') {
+    setActiveTab(initialTabParam);
+  }
   try {
     const full = await callBg(MESSAGE_TYPES.GET_FULL_STATE);
     state.full = full;
-    state.selectedChannel = isAudioActive(full.audio)
-      ? full.audio.channelId
-      : full.lastChannel || 'radio';
+    state.lastBackgroundSyncAt = Date.now();
+    state.selectedChannel =
+      initialChannelParam && CHANNELS[initialChannelParam]
+        ? initialChannelParam
+        : isAudioActive(full.audio)
+          ? full.audio.channelId
+          : full.lastChannel || 'radio';
     renderAll();
     await ensureScheduleLoaded(state.selectedChannel);
   } catch (error) {
@@ -795,7 +898,51 @@ async function init() {
     if (!state.full) return;
     renderSleepTimer();
     renderHero();
+    const chId = state.selectedChannel;
+    const scheduleItems = state.schedules[chId]?.items;
+    if (Array.isArray(scheduleItems) && scheduleItems.length > 0) {
+      const timing = findCurrentAndNextProgram(
+        scheduleItems,
+        state.full.nowPlaying?.[chId],
+        Date.now(),
+      );
+      const slotKey = `${chId}:${timing.currentIndex}`;
+      if (state.lastRenderedCurrentSlotKey !== null && state.lastRenderedCurrentSlotKey !== slotKey) {
+        renderSchedule();
+      }
+      state.lastRenderedCurrentSlotKey = slotKey;
+    }
   }, 1000);
+
+  if (isWindowMode) {
+    const syncIfStale = async () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - state.lastBackgroundSyncAt < 25_000) return;
+      try {
+        const full = await callBg(MESSAGE_TYPES.GET_FULL_STATE);
+        state.full = full;
+        state.lastBackgroundSyncAt = Date.now();
+        renderAll();
+        const loadedEntry = state.schedules[state.selectedChannel];
+        if (
+          loadedEntry?.dateKey &&
+          full?.broadcastDateKey &&
+          loadedEntry.dateKey !== full.broadcastDateKey
+        ) {
+          await ensureScheduleLoaded(state.selectedChannel, true);
+        }
+      } catch {
+        // ignore transient refresh errors in background window
+      }
+    };
+
+    window.addEventListener('focus', () => {
+      syncIfStale();
+    });
+    setInterval(() => {
+      syncIfStale();
+    }, 60_000);
+  }
 }
 
 init();

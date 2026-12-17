@@ -176,7 +176,33 @@ export async function actionSetTitle(details) {
   }
 }
 
+export async function windowsCreate(createData) {
+  const api = getApi();
+  return invokeCallbackApi(api.windows, 'create', createData);
+}
+
+export async function windowsGet(windowId) {
+  const api = getApi();
+  return invokeCallbackApi(api.windows, 'get', windowId);
+}
+
+export async function windowsUpdate(windowId, updateInfo) {
+  const api = getApi();
+  return invokeCallbackApi(api.windows, 'update', windowId, updateInfo);
+}
+
 export async function openTab(url) {
   const api = getApi();
-  return invokeCallbackApi(api.tabs, 'create', { url });
+  try {
+    const tab = await invokeCallbackApi(api.tabs, 'create', { url });
+    if (tab?.windowId && api.windows?.update) {
+      await windowsUpdate(tab.windowId, { focused: true }).catch(() => {});
+    }
+    return tab;
+  } catch (error) {
+    if (api.windows?.create) {
+      return windowsCreate({ url, type: 'normal' });
+    }
+    throw error;
+  }
 }

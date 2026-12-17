@@ -1,6 +1,6 @@
 {
   "name": "ebs-radio-extension",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "EBS 라디오 (EBS FM, 반디 외국어 전문) 실시간 청취 및 관심 방송 알림 브라우저 확장 프로그램",

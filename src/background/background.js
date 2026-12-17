@@ -5,6 +5,8 @@ import {
   DEFAULT_ALERT_SETTINGS,
   DEFAULT_SETTINGS,
   MESSAGE_TYPES,
+  POPOUT_WINDOW_SIZE,
+  SESSION_KEYS,
   STORAGE_KEYS,
   TARGETS,
 } from '../shared/constants.js';
@@ -15,10 +17,16 @@ import {
   alarmsClear,
   alarmsCreate,
   getApi,
+  getExtensionUrl,
   notificationsClear,
   sendMessageSafe,
   storageLocalGet,
   storageLocalSet,
+  storageSessionGet,
+  storageSessionSet,
+  windowsCreate,
+  windowsGet,
+  windowsUpdate,
 } from '../shared/browser-api.js';
 import { fetchNowPlaying, fetchSchedule } from '../shared/ebs-api.js';
 import { toggleAlertRule } from '../shared/alerts.js';
@@ -403,6 +411,57 @@ async function ensurePeriodicScheduleRefresh() {
   await alarmsCreate(ALARM_NAMES.SCHEDULE_REFRESH, { periodInMinutes: 60 });
 }
 
+function buildPopoutRelativeUrl({ channelId = null, tab = null } = {}) {
+  const params = new URLSearchParams({ mode: 'window' });
+  if (channelId && CHANNELS[channelId]) {
+    params.set('channel', channelId);
+  }
+  if (tab === 'schedule' || tab === 'alerts') {
+    params.set('tab', tab);
+  }
+  return `popup/popup.html?${params.toString()}`;
+}
+
+async function openPopoutWindow({ channelId = null, tab = null } = {}) {
+  const stored = await storageSessionGet({ [SESSION_KEYS.popoutWindowId]: null });
+  const existingId = stored[SESSION_KEYS.popoutWindowId];
+
+  if (typeof existingId === 'number') {
+    try {
+      const existingWin = await windowsGet(existingId);
+      if (existingWin?.id) {
+        const updateInfo = { focused: true };
+        if (existingWin.state === 'minimized') {
+          updateInfo.state = 'normal';
+        }
+        await windowsUpdate(existingWin.id, updateInfo);
+        await sendMessageSafe({
+          target: TARGETS.POPUP,
+          type: MESSAGE_TYPES.SYNC_POPOUT_VIEW,
+          payload: { channelId, tab },
+        });
+        return { windowId: existingWin.id, reused: true };
+      }
+    } catch {
+      await storageSessionSet({ [SESSION_KEYS.popoutWindowId]: null });
+    }
+  }
+
+  const url = getExtensionUrl(buildPopoutRelativeUrl({ channelId, tab }));
+  const created = await windowsCreate({
+    url,
+    type: 'popup',
+    width: POPOUT_WINDOW_SIZE.width,
+    height: POPOUT_WINDOW_SIZE.height,
+  });
+
+  const windowId = created?.id ?? null;
+  if (typeof windowId === 'number') {
+    await storageSessionSet({ [SESSION_KEYS.popoutWindowId]: windowId });
+  }
+  return { windowId, reused: false };
+}
+
 // Register all listeners synchronously at top level (required for MV3 Service Worker)
 const api = getApi();
 
@@ -526,6 +585,17 @@ if (api.notifications?.onButtonClicked) {
   });
 }
 
+if (api.windows?.onRemoved) {
+  api.windows.onRemoved.addListener((removedWindowId) => {
+    (async () => {
+      const stored = await storageSessionGet({ [SESSION_KEYS.popoutWindowId]: null });
+      if (stored[SESSION_KEYS.popoutWindowId] === removedWindowId) {
+        await storageSessionSet({ [SESSION_KEYS.popoutWindowId]: null });
+      }
+    })().catch(() => {});
+  });
+}
+
 api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || message.target !== TARGETS.BACKGROUND) {
     return false;
@@ -563,14 +633,18 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const vol = Math.max(0, Math.min(1, Number(payload.volume)));
         await storageLocalSet({ [STORAGE_KEYS.volume]: vol });
         await audioBridge.setVolume(vol);
-        return buildFullState();
+        const fullState = await buildFullState();
+        await broadcastStateToPopup(fullState);
+        return fullState;
       }
 
       case MESSAGE_TYPES.SET_MUTE: {
         const muted = Boolean(payload.muted);
         await storageLocalSet({ [STORAGE_KEYS.muted]: muted });
         await audioBridge.setMuted(muted);
-        return buildFullState();
+        const fullState = await buildFullState();
+        await broadcastStateToPopup(fullState);
+        return fullState;
       }
 
       case MESSAGE_TYPES.REFRESH_INFO: {
@@ -578,6 +652,7 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (state.audio?.channelId) {
           await audioBridge.updateMetadata(state.nowPlaying[state.audio.channelId]);
         }
+        await broadcastStateToPopup(state);
         return state;
       }
 
@@ -604,6 +679,7 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await storageLocalSet({ [STORAGE_KEYS.alerts]: toggled.alerts });
         await syncProgramAlarms({ getScheduleFn: (id) => getScheduleCached(id) });
         const fullState = await buildFullState();
+        await broadcastStateToPopup(fullState);
         return { ...fullState, toggleResult: { added: toggled.added, rule: toggled.rule } };
       }
 
@@ -614,7 +690,9 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         );
         await storageLocalSet({ [STORAGE_KEYS.alerts]: nextAlerts });
         await syncProgramAlarms({ getScheduleFn: (id) => getScheduleCached(id) });
-        return buildFullState();
+        const fullState = await buildFullState();
+        await broadcastStateToPopup(fullState);
+        return fullState;
       }
 
       case MESSAGE_TYPES.DELETE_ALERT: {
@@ -622,7 +700,9 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const nextAlerts = alertState.alerts.filter((r) => r.id !== payload.id);
         await storageLocalSet({ [STORAGE_KEYS.alerts]: nextAlerts });
         await syncProgramAlarms({ getScheduleFn: (id) => getScheduleCached(id) });
-        return buildFullState();
+        const fullState = await buildFullState();
+        await broadcastStateToPopup(fullState);
+        return fullState;
       }
 
       case MESSAGE_TYPES.UPDATE_ALERT_SETTINGS: {
@@ -634,7 +714,9 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         };
         await storageLocalSet({ [STORAGE_KEYS.alertSettings]: nextSettings });
         await syncProgramAlarms({ getScheduleFn: (id) => getScheduleCached(id) });
-        return buildFullState();
+        const fullState = await buildFullState();
+        await broadcastStateToPopup(fullState);
+        return fullState;
       }
 
       case MESSAGE_TYPES.TEST_NOTIFICATION: {
@@ -648,10 +730,30 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (payload.hideCampaigns !== undefined) {
           patch[STORAGE_KEYS.hideCampaigns] = Boolean(payload.hideCampaigns);
         }
+        if (payload.lastChannel && CHANNELS[payload.lastChannel]) {
+          const prefs = await getPrefs();
+          const audio = await audioBridge.getLiveAudioState({
+            volume: prefs.volume,
+            muted: prefs.muted,
+          });
+          const isActive =
+            audio.status === 'playing' ||
+            audio.status === 'loading' ||
+            audio.status === 'reconnecting';
+          if (!isActive) {
+            patch[STORAGE_KEYS.lastChannel] = payload.lastChannel;
+          }
+        }
         if (Object.keys(patch).length > 0) {
           await storageLocalSet(patch);
         }
-        return buildFullState();
+        const fullState = await buildFullState();
+        await broadcastStateToPopup(fullState);
+        return fullState;
+      }
+
+      case MESSAGE_TYPES.OPEN_POPOUT_WINDOW: {
+        return openPopoutWindow(payload);
       }
 
       case MESSAGE_TYPES.AUDIO_STATE_CHANGED: {

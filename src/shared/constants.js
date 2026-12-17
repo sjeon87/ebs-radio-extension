@@ -71,6 +71,15 @@ export const STORAGE_KEYS = {
   nowPlayingCache: 'ebs_nowPlayingCache',
 };
 
+export const SESSION_KEYS = {
+  popoutWindowId: 'ebs_popoutWindowId',
+};
+
+export const POPOUT_WINDOW_SIZE = {
+  width: 420,
+  height: 760,
+};
+
 export const ALARM_NAMES = {
   SLEEP_TIMER: 'ebs-sleep-timer',
   NOW_PLAYING_TICK: 'ebs-now-playing-tick',
@@ -102,6 +111,8 @@ export const MESSAGE_TYPES = {
   UPDATE_ALERT_SETTINGS: 'UPDATE_ALERT_SETTINGS',
   TEST_NOTIFICATION: 'TEST_NOTIFICATION',
   UPDATE_UI_PREFS: 'UPDATE_UI_PREFS',
+  OPEN_POPOUT_WINDOW: 'OPEN_POPOUT_WINDOW',
+  SYNC_POPOUT_VIEW: 'SYNC_POPOUT_VIEW',
   STATE_UPDATED: 'STATE_UPDATED',
   AUDIO_STATE_CHANGED: 'AUDIO_STATE_CHANGED',
   MEDIA_SESSION_ACTION: 'MEDIA_SESSION_ACTION',
