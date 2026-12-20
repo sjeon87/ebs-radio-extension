@@ -106,6 +106,37 @@ export function formatDisplayTime(hhmm) {
   return isNextDay ? `익일 ${text}` : text;
 }
 
+/**
+ * Format a broadcast time range for compact UI display.
+ * e.g., ("07:40", "08:00") -> { startText: "07:40", endText: "08:00", text: "07:40 ~ 08:00", isNextDay: false }
+ *       ("25:20", "28:00") -> { startText: "01:20", endText: "04:00", text: "01:20 ~ 04:00", isNextDay: true }
+ *       ("28:00", null)    -> { startText: "04:00", endText: null, text: "04:00", isNextDay: true }
+ */
+export function formatCompactTimeRange(startHhmm, endHhmm = null) {
+  const start = formatCompactTime(startHhmm);
+  const endMinutes = parseHhmmToMinutes(endHhmm);
+  if (endMinutes === null) {
+    return {
+      startText: start.text,
+      endText: null,
+      text: start.text,
+      isNextDay: start.isNextDay,
+    };
+  }
+  const end = formatCompactTime(endHhmm);
+  return {
+    startText: start.text,
+    endText: end.text,
+    text: `${start.text} ~ ${end.text}`,
+    isNextDay: start.isNextDay,
+  };
+}
+
+export function formatDisplayTimeRange(startHhmm, endHhmm = null) {
+  const { text, isNextDay } = formatCompactTimeRange(startHhmm, endHhmm);
+  return isNextDay ? `익일 ${text}` : text;
+}
+
 export function formatCountdown(remainingMs) {
   const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
   const hours = Math.floor(totalSec / 3600);

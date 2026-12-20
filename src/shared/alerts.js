@@ -38,6 +38,7 @@ export function createAlertRule({
   programKey,
   title,
   startTime = null,
+  endTime = null,
   homepageUrl = null,
   notify = true,
   autoSwitch = false,
@@ -49,6 +50,7 @@ export function createAlertRule({
     programKey,
     title: String(title || '').trim() || programKey,
     startTime: startTime ? String(startTime).trim() : null,
+    endTime: endTime ? String(endTime).trim() : null,
     homepageUrl: homepageUrl || null,
     notify: Boolean(notify),
     autoSwitch: Boolean(autoSwitch),
@@ -89,6 +91,37 @@ export function matchRuleToSlot(rule, slot, channelId) {
   if (!slot || slot.programKey !== rule.programKey) return false;
   if (rule.startTime && rule.startTime !== slot.start) return false;
   return true;
+}
+
+export function resolveAlertEndTime(rule, schedulesByChannel = null) {
+  if (!rule || !rule.startTime) return null;
+
+  const schedule = schedulesByChannel?.[rule.channelId];
+  if (Array.isArray(schedule) && schedule.length > 0) {
+    const exactSlot = schedule.find(
+      (slot) => slot && slot.programKey === rule.programKey && slot.start === rule.startTime,
+    );
+    if (exactSlot?.end) {
+      return exactSlot.end;
+    }
+
+    const ruleMin = parseHhmmToMinutes(rule.startTime);
+    if (ruleMin !== null) {
+      const wrappedSlot = schedule.find((slot) => {
+        if (!slot || slot.programKey !== rule.programKey) return false;
+        const slotMin =
+          typeof slot.startMinutes === 'number'
+            ? slot.startMinutes
+            : parseHhmmToMinutes(slot.start);
+        return slotMin !== null && slotMin % MINUTES_PER_DAY === ruleMin % MINUTES_PER_DAY;
+      });
+      if (wrappedSlot?.end) {
+        return wrappedSlot.end;
+      }
+    }
+  }
+
+  return rule.endTime ? String(rule.endTime).trim() : null;
 }
 
 export function computeUpcomingTriggers({

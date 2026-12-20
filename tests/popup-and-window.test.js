@@ -174,6 +174,13 @@ test('popup markup, CSS layout, and script invariants hold', () => {
   assert.equal(js.includes('MESSAGE_TYPES.SWITCH_CHANNEL'), false);
   assert.equal(js.includes('MESSAGE_TYPES.OPEN_POPOUT_WINDOW'), true);
   assert.equal(js.includes('scrollScheduleRowIntoView'), true);
+
+  // Schedule, alerts, and hero next-program rows display end times
+  assert.match(css, /\.schedule-time-end\s*\{/);
+  assert.equal(js.includes('formatCompactTimeRange'), true);
+  assert.equal(js.includes('formatDisplayTimeRange'), true);
+  assert.equal(js.includes('resolveAlertEndTime'), true);
+  assert.equal(js.includes('schedule-time-end'), true);
 });
 
 test('browser-api window helpers and openTab focus target window', async () => {
@@ -303,6 +310,40 @@ test('background OPEN_POPOUT_WINDOW creates, reuses/focuses, and cleans up stand
       env.sentMessages.some((m) => m?.type === MESSAGE_TYPES.OFFSCREEN_PLAY),
       false,
     );
+
+    // 6. syncProgramAlarms backfills missing endTime on legacy saved alerts
+    const { syncProgramAlarms } = await import('../src/background/alert-scheduler.js');
+    env.localStore[STORAGE_KEYS.alerts] = [
+      {
+        id: 'radio::powere::07:40',
+        channelId: 'radio',
+        programKey: 'powere',
+        title: 'Power English',
+        startTime: '07:40',
+        homepageUrl: null,
+        notify: true,
+        autoSwitch: false,
+        enabled: true,
+        createdAt: now,
+      },
+    ];
+    await syncProgramAlarms({
+      getScheduleFn: async () => ({
+        items: [
+          {
+            channelId: 'radio',
+            start: '07:40',
+            end: '08:00',
+            startMinutes: 460,
+            endMinutes: 480,
+            programKey: 'powere',
+            title: 'Power English',
+          },
+        ],
+      }),
+      nowMs: now,
+    });
+    assert.equal(env.localStore[STORAGE_KEYS.alerts][0].endTime, '08:00');
   } finally {
     globalThis.chrome = prevChrome;
     globalThis.browser = prevBrowser;

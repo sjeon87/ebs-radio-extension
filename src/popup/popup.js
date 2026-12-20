@@ -1,11 +1,12 @@
 import { CHANNELS, MESSAGE_TYPES, TARGETS } from '../shared/constants.js';
 import { getApi, openTab, sendMessage } from '../shared/browser-api.js';
-import { findMatchingRule, sortAlertRules } from '../shared/alerts.js';
+import { findMatchingRule, resolveAlertEndTime, sortAlertRules } from '../shared/alerts.js';
 import {
   findCurrentAndNextProgram,
   formatCompactTime,
+  formatCompactTimeRange,
   formatCountdown,
-  formatDisplayTime,
+  formatDisplayTimeRange,
 } from '../shared/time-utils.js';
 
 const THEME_ORDER = ['system', 'light', 'dark'];
@@ -194,8 +195,8 @@ function renderHero() {
 
   const title = np?.title || timing.current?.title || ch.name;
   const subTitle = np?.subTitle || timing.current?.subTitle || ch.subtitle;
-  const startStr = np?.start || timing.current?.start || '--:--';
-  const endStr = np?.end || timing.current?.end || timing.next?.start || '--:--';
+  const startStr = formatCompactTime(np?.start || timing.current?.start || '--:--').text;
+  const endStr = formatCompactTime(np?.end || timing.current?.end || timing.next?.start || '--:--').text;
   const programKey = np?.programKey || timing.current?.programKey || chId;
 
   els.heroTitle.textContent = title;
@@ -213,10 +214,14 @@ function renderHero() {
 
   els.heroProgressFill.style.width = `${timing.progressPercent}%`;
   if (timing.next) {
-    const nextTime = formatCompactTime(timing.next.start).text;
-    els.heroNext.textContent = `다음: ${nextTime} ${timing.next.title}`;
+    const nextRange = formatCompactTimeRange(timing.next.start, timing.next.end);
+    const nextText = `다음: ${nextRange.text} ${timing.next.title}`;
+    els.heroNext.textContent = nextText;
+    els.heroNext.title = nextText;
   } else {
-    els.heroNext.textContent = scheduleItems.length > 0 ? '오늘 마지막 방송' : '편성표 로딩 중...';
+    const fallbackText = scheduleItems.length > 0 ? '오늘 마지막 방송' : '편성표 로딩 중...';
+    els.heroNext.textContent = fallbackText;
+    els.heroNext.title = '';
   }
   els.heroRemaining.textContent =
     timing.remainingMs > 0 ? `${Math.ceil(timing.remainingMs / 60_000)}분 남음` : '';
@@ -369,23 +374,35 @@ function renderSchedule() {
 
     const timeCol = document.createElement('div');
     timeCol.className = 'schedule-time-col';
-    const timeFormatted = formatCompactTime(item.start);
+    const timeRange = formatCompactTimeRange(item.start, item.end);
     const timeSpan = document.createElement('span');
     timeSpan.className = 'schedule-time';
-    timeSpan.textContent = timeFormatted.text;
+    timeSpan.textContent = timeRange.startText;
     timeCol.appendChild(timeSpan);
 
-    if (timeFormatted.isNextDay) {
-      const nextDay = document.createElement('span');
-      nextDay.className = 'next-day-tag';
-      nextDay.textContent = '익일';
-      timeCol.appendChild(nextDay);
+    if (timeRange.endText) {
+      const endSpan = document.createElement('span');
+      endSpan.className = 'schedule-time-end';
+      endSpan.textContent = `~ ${timeRange.endText}`;
+      timeCol.appendChild(endSpan);
     }
-    if (isCurrent) {
-      const onair = document.createElement('span');
-      onair.className = 'onair-tag';
-      onair.textContent = 'ON';
-      timeCol.appendChild(onair);
+
+    if (timeRange.isNextDay || isCurrent) {
+      const tags = document.createElement('div');
+      tags.className = 'schedule-time-tags';
+      if (timeRange.isNextDay) {
+        const nextDay = document.createElement('span');
+        nextDay.className = 'next-day-tag';
+        nextDay.textContent = '익일';
+        tags.appendChild(nextDay);
+      }
+      if (isCurrent) {
+        const onair = document.createElement('span');
+        onair.className = 'onair-tag';
+        onair.textContent = 'ON';
+        tags.appendChild(onair);
+      }
+      timeCol.appendChild(tags);
     }
 
     const body = document.createElement('div');
@@ -425,13 +442,14 @@ function renderSchedule() {
     bellBtn.textContent = matched?.autoSwitch ? '🔔⚡' : '🔔';
     bellBtn.title = matched
       ? '관심 방송 알림 해제'
-      : `${formatDisplayTime(item.start)} ${item.title} 시작 알림 등록`;
+      : `${formatDisplayTimeRange(item.start, item.end)} ${item.title} 시작 알림 등록`;
     bellBtn.addEventListener('click', () => {
       handleToggleAlert({
         channelId: chId,
         programKey: item.programKey,
         title: item.title,
         startTime: item.start,
+        endTime: item.end,
         homepageUrl: item.homepageUrl,
       });
     });
@@ -471,6 +489,10 @@ function renderAlerts() {
     return;
   }
 
+  const schedulesByChannel = Object.fromEntries(
+    Object.entries(state.schedules).map(([chId, entry]) => [chId, entry?.items || []]),
+  );
+
   const fragment = document.createDocumentFragment();
   for (const rule of alerts) {
     const row = document.createElement('div');
@@ -488,7 +510,10 @@ function renderAlerts() {
 
     const timeText = document.createElement('span');
     timeText.className = 'alert-time-text';
-    timeText.textContent = rule.startTime ? formatDisplayTime(rule.startTime) : '모든 시간';
+    const resolvedEndTime = resolveAlertEndTime(rule, schedulesByChannel);
+    timeText.textContent = rule.startTime
+      ? formatDisplayTimeRange(rule.startTime, resolvedEndTime)
+      : '모든 시간';
 
     top.append(chPill, timeText);
 
@@ -550,6 +575,8 @@ function renderAll() {
   renderAlerts();
 }
 
+const alertScheduleInFlight = new Set();
+
 async function ensureScheduleLoaded(channelId, force = false) {
   if (!force && state.schedules[channelId]) return;
   state.scheduleLoading = true;
@@ -561,6 +588,39 @@ async function ensureScheduleLoaded(channelId, force = false) {
     showToast(error.message);
   } finally {
     state.scheduleLoading = false;
+    renderHero();
+    renderSchedule();
+    renderAlerts();
+  }
+}
+
+async function ensureAlertSchedulesLoaded() {
+  const alerts = state.full?.alerts || [];
+  const channelsNeeded = new Set();
+  for (const rule of alerts) {
+    if (!rule?.channelId || !CHANNELS[rule.channelId]) continue;
+    if (!rule.startTime || rule.endTime) continue;
+    if (state.schedules[rule.channelId] || alertScheduleInFlight.has(rule.channelId)) continue;
+    channelsNeeded.add(rule.channelId);
+  }
+  if (channelsNeeded.size === 0) return;
+
+  await Promise.all(
+    Array.from(channelsNeeded).map(async (channelId) => {
+      alertScheduleInFlight.add(channelId);
+      try {
+        const entry = await callBg(MESSAGE_TYPES.GET_SCHEDULE, { channelId, force: false });
+        state.schedules[channelId] = entry;
+      } catch {
+        // ignore background preload errors for legacy alert end-time resolution
+      } finally {
+        alertScheduleInFlight.delete(channelId);
+      }
+    }),
+  );
+
+  renderAlerts();
+  if (channelsNeeded.has(state.selectedChannel)) {
     renderHero();
     renderSchedule();
   }
@@ -606,6 +666,9 @@ function setActiveTab(tabName) {
   els.tabBtnAlerts.classList.toggle('active', !isSchedule);
   els.panelSchedule.hidden = !isSchedule;
   els.panelAlerts.hidden = isSchedule;
+  if (!isSchedule) {
+    ensureAlertSchedulesLoaded();
+  }
 }
 
 async function selectChannelView(chId, { syncBg = true } = {}) {
@@ -775,6 +838,7 @@ function bindEvents() {
     const scheduleItems = state.schedules[chId]?.items || [];
     const timing = findCurrentAndNextProgram(scheduleItems, np, Date.now());
     const startTime = np?.start || timing.current?.start || null;
+    const endTime = np?.end || timing.current?.end || timing.next?.start || null;
     const title = np?.title || timing.current?.title || CHANNELS[chId].name;
     const programKey = np?.programKey || timing.current?.programKey || chId;
     const homepageUrl = np?.homepageUrl || timing.current?.homepageUrl || null;
@@ -784,6 +848,7 @@ function bindEvents() {
       programKey,
       title,
       startTime,
+      endTime,
       homepageUrl,
     });
   });
@@ -853,6 +918,7 @@ function bindEvents() {
       state.full = message.payload;
       state.lastBackgroundSyncAt = Date.now();
       renderAll();
+      ensureAlertSchedulesLoaded();
       const loadedEntry = state.schedules[state.selectedChannel];
       if (
         loadedEntry?.dateKey &&
@@ -890,6 +956,7 @@ async function init() {
           : full.lastChannel || 'radio';
     renderAll();
     await ensureScheduleLoaded(state.selectedChannel);
+    ensureAlertSchedulesLoaded();
   } catch (error) {
     showToast(error.message);
   }

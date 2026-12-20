@@ -17,6 +17,7 @@ import {
 import {
   computeUpcomingTriggers,
   pruneFiredAlerts,
+  resolveAlertEndTime,
   shouldAutoSwitch,
   sortAlertRules,
 } from '../shared/alerts.js';
@@ -87,8 +88,17 @@ export async function syncProgramAlarms({ getScheduleFn, nowMs = Date.now() }) {
     }),
   );
 
+  let alertsChanged = false;
+  const nextAlerts = alerts.map((rule) => {
+    if (!rule || !rule.startTime || rule.endTime) return rule;
+    const resolvedEnd = resolveAlertEndTime(rule, schedulesByChannel);
+    if (!resolvedEnd) return rule;
+    alertsChanged = true;
+    return { ...rule, endTime: resolvedEnd };
+  });
+
   const triggers = computeUpcomingTriggers({
-    rules: alerts,
+    rules: nextAlerts,
     schedulesByChannel,
     broadcastDateKey,
     leadMinutes: alertSettings.leadMinutes,
@@ -108,10 +118,14 @@ export async function syncProgramAlarms({ getScheduleFn, nowMs = Date.now() }) {
     await alarmsCreate(trigger.alarmName, { when: trigger.when });
   }
 
-  await storageLocalSet({
+  const storagePatch = {
     [STORAGE_KEYS.firedAlerts]: prunedFired,
     [STORAGE_KEYS.scheduledAlertPayloads]: payloadMap,
-  });
+  };
+  if (alertsChanged) {
+    storagePatch[STORAGE_KEYS.alerts] = nextAlerts;
+  }
+  await storageLocalSet(storagePatch);
 
   return triggers;
 }

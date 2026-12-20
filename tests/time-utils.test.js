@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   findCurrentAndNextProgram,
   formatCompactTime,
+  formatCompactTimeRange,
   formatCountdown,
   formatDisplayTime,
+  formatDisplayTimeRange,
   getBroadcastDateKey,
   getBroadcastMinutes,
   parseHhmmToMinutes,
@@ -41,6 +43,44 @@ test('time formatting and parsing helpers handle normal and late-night slots', (
   assert.equal(formatDisplayTime('25:20'), '익일 01:20');
   assert.equal(formatCountdown(125_000), '02:05');
   assert.equal(formatCountdown(3665_000), '1:01:05');
+});
+
+test('time range formatting handles daytime, midnight crossing, late-night, and missing end times', () => {
+  assert.deepEqual(formatCompactTimeRange('07:40', '08:00'), {
+    startText: '07:40',
+    endText: '08:00',
+    text: '07:40 ~ 08:00',
+    isNextDay: false,
+  });
+  assert.equal(formatDisplayTimeRange('07:40', '08:00'), '07:40 ~ 08:00');
+
+  // Midnight crossing keeps single range without redundant next-day tag
+  assert.deepEqual(formatCompactTimeRange('23:40', '24:00'), {
+    startText: '23:40',
+    endText: '00:00',
+    text: '23:40 ~ 00:00',
+    isNextDay: false,
+  });
+  assert.equal(formatDisplayTimeRange('23:40', '24:20'), '23:40 ~ 00:20');
+
+  // Late-night slot (>= 24:00) applies a single 익일 prefix
+  assert.deepEqual(formatCompactTimeRange('25:20', '28:00'), {
+    startText: '01:20',
+    endText: '04:00',
+    text: '01:20 ~ 04:00',
+    isNextDay: true,
+  });
+  assert.equal(formatDisplayTimeRange('25:20', '28:00'), '익일 01:20 ~ 04:00');
+
+  // Missing or invalid end time falls back cleanly to start time only
+  assert.deepEqual(formatCompactTimeRange('28:00', null), {
+    startText: '04:00',
+    endText: null,
+    text: '04:00',
+    isNextDay: true,
+  });
+  assert.equal(formatDisplayTimeRange('28:00', null), '익일 04:00');
+  assert.equal(formatDisplayTimeRange('07:40', ''), '07:40');
 });
 
 test('findCurrentAndNextProgram calculates active program, next program, and progress', () => {

@@ -5,6 +5,7 @@ import {
   createAlertRule,
   getAlertSortMinutes,
   pruneFiredAlerts,
+  resolveAlertEndTime,
   shouldAutoSwitch,
   sortAlertRules,
   toggleAlertRule,
@@ -215,4 +216,85 @@ test('toggleAlertRule keeps alerts sorted by broadcast time when adding out of o
     alerts.map((r) => r.startTime),
     ['07:00', '08:00', '24:20'],
   );
+});
+
+test('createAlertRule and toggleAlertRule preserve endTime without changing rule IDs', () => {
+  const withEnd = toggleAlertRule([], {
+    channelId: 'radio',
+    programKey: 'powere',
+    title: 'Power English',
+    startTime: '07:40',
+    endTime: '08:00',
+  });
+  assert.equal(withEnd.added, true);
+  assert.equal(withEnd.rule.endTime, '08:00');
+  assert.equal(withEnd.rule.id, 'radio::powere::07:40');
+
+  // Toggling off matches legacy ID even if endTime is omitted
+  const removed = toggleAlertRule(withEnd.alerts, {
+    channelId: 'radio',
+    programKey: 'powere',
+    title: 'Power English',
+    startTime: '07:40',
+  });
+  assert.equal(removed.added, false);
+  assert.equal(removed.alerts.length, 0);
+});
+
+test('resolveAlertEndTime uses live schedule match and falls back to saved endTime', () => {
+  const schedulesByChannel = {
+    radio: [
+      { start: '07:40', end: '08:00', startMinutes: 460, programKey: 'powere', title: 'Power English' },
+      { start: '25:20', end: '28:00', startMinutes: 1520, programKey: 'night', title: '심야 영어' },
+    ],
+  };
+
+  // Legacy rule without endTime resolves from today's schedule
+  const legacyRule = createAlertRule({
+    channelId: 'radio',
+    programKey: 'powere',
+    title: 'Power English',
+    startTime: '07:40',
+  });
+  assert.equal(legacyRule.endTime, null);
+  assert.equal(resolveAlertEndTime(legacyRule, schedulesByChannel), '08:00');
+
+  // Wrapped late-night startTime from API ("01:20") resolves against "25:20" slot
+  const wrappedRule = createAlertRule({
+    channelId: 'radio',
+    programKey: 'night',
+    title: '심야 영어',
+    startTime: '01:20',
+  });
+  assert.equal(resolveAlertEndTime(wrappedRule, schedulesByChannel), '28:00');
+
+  // Live schedule takes precedence over stored endTime if broadcast duration changed
+  const updatedRule = createAlertRule({
+    channelId: 'radio',
+    programKey: 'powere',
+    title: 'Power English',
+    startTime: '07:40',
+    endTime: '07:55',
+  });
+  assert.equal(resolveAlertEndTime(updatedRule, schedulesByChannel), '08:00');
+
+  // Falls back to stored endTime when program is not in today's schedule (e.g., weekend)
+  const weekdayOnlyRule = createAlertRule({
+    channelId: 'iradio',
+    programKey: 'easychina',
+    title: '초급 중국어',
+    startTime: '07:20',
+    endTime: '07:38',
+  });
+  assert.equal(resolveAlertEndTime(weekdayOnlyRule, schedulesByChannel), '07:38');
+
+  // Any-time rule (startTime: null) never displays an endTime
+  const anyTimeRule = createAlertRule({
+    channelId: 'radio',
+    programKey: 'powere',
+    title: 'Power English',
+    startTime: null,
+    endTime: '08:00',
+  });
+  assert.equal(resolveAlertEndTime(anyTimeRule, schedulesByChannel), null);
 });
