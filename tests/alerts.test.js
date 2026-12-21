@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   computeUpcomingTriggers,
   createAlertRule,
+  filterAlertsForSchedule,
+  findMatchingSlotForRule,
   getAlertSortMinutes,
   pruneFiredAlerts,
   resolveAlertEndTime,
@@ -297,4 +299,131 @@ test('resolveAlertEndTime uses live schedule match and falls back to saved endTi
     endTime: '08:00',
   });
   assert.equal(resolveAlertEndTime(anyTimeRule, schedulesByChannel), null);
+});
+
+test('filterAlertsForSchedule shows only alerts scheduled in today schedules across channels', () => {
+  const weekdaySchedules = {
+    radio: [
+      { start: '07:40', end: '08:00', startMinutes: 460, programKey: 'powere', title: 'Power English' },
+      { start: '25:20', end: '28:00', startMinutes: 1520, programKey: 'night', title: '심야 영어' },
+    ],
+    iradio: [
+      { start: '07:20', end: '07:38', startMinutes: 440, programKey: 'easychina', title: '초급 중국어' },
+      { start: '19:20', end: '19:38', startMinutes: 1160, programKey: 'easyjapan', title: '초급 일본어' },
+    ],
+  };
+
+  const weekendSchedules = {
+    radio: [
+      { start: '08:00', end: '09:00', startMinutes: 480, programKey: 'weekendspecial', title: '주말 특집 영어' },
+    ],
+    iradio: [
+      { start: '19:20', end: '19:38', startMinutes: 1160, programKey: 'easyjapan', title: '초급 일본어' },
+    ],
+  };
+
+  const rules = [
+    createAlertRule({
+      channelId: 'radio',
+      programKey: 'night',
+      title: '심야 영어',
+      startTime: '01:20', // wrapped late-night startTime from nowPlaying API
+      notify: true,
+    }),
+    createAlertRule({
+      channelId: 'radio',
+      programKey: 'weekendspecial',
+      title: '주말 특집 영어',
+      startTime: '08:00',
+      notify: true,
+    }),
+    createAlertRule({
+      channelId: 'radio',
+      programKey: 'powere',
+      title: 'Power English',
+      startTime: '07:40',
+      notify: false, // disabled toggles still stay visible if scheduled today
+      autoSwitch: false,
+      enabled: false,
+    }),
+    createAlertRule({
+      channelId: 'iradio',
+      programKey: 'easychina',
+      title: '초급 중국어',
+      startTime: '07:20',
+      notify: true,
+    }),
+    createAlertRule({
+      channelId: 'iradio',
+      programKey: 'easyjapan',
+      title: '초급 일본어',
+      startTime: null, // any-time rule
+      notify: true,
+    }),
+    createAlertRule({
+      channelId: 'iradio',
+      programKey: 'powere',
+      title: '다른 시간 Power English',
+      startTime: '10:00',
+      notify: true,
+    }),
+  ];
+
+  // Weekday: easychina (07:20), powere (07:40, even though toggles off), night (01:20 -> 25:20), easyjapan (any)
+  const weekdayFiltered = filterAlertsForSchedule(rules, weekdaySchedules);
+  assert.deepEqual(
+    weekdayFiltered.map((r) => `${r.channelId}:${r.programKey}:${r.startTime || 'any'}`),
+    [
+      'iradio:easychina:07:20',
+      'radio:powere:07:40',
+      'radio:night:01:20',
+      'iradio:easyjapan:any',
+    ],
+  );
+
+  // Weekend: weekendspecial (08:00) and easyjapan (any) only
+  const weekendFiltered = filterAlertsForSchedule(rules, weekendSchedules);
+  assert.deepEqual(
+    weekendFiltered.map((r) => `${r.channelId}:${r.programKey}:${r.startTime || 'any'}`),
+    [
+      'radio:weekendspecial:08:00',
+      'iradio:easyjapan:any',
+    ],
+  );
+
+  // Missing or empty schedules filter out rules cleanly
+  assert.deepEqual(filterAlertsForSchedule(rules, {}), []);
+  assert.deepEqual(filterAlertsForSchedule([], weekdaySchedules), []);
+  assert.equal(findMatchingSlotForRule(rules[0], weekdaySchedules)?.start, '25:20');
+  assert.equal(findMatchingSlotForRule(rules[1], weekdaySchedules), null);
+});
+
+test('computeUpcomingTriggers matches wrapped late-night rule startTime against >=24:00 schedule slot', () => {
+  const broadcastDateKey = '2026-12-21';
+  const nowMs = scheduleSlotToEpochMs(broadcastDateKey, '25:00');
+  const rules = [
+    createAlertRule({
+      channelId: 'radio',
+      programKey: 'night',
+      title: '심야 영어',
+      startTime: '01:20',
+      notify: true,
+    }),
+  ];
+  const schedulesByChannel = {
+    radio: [{ start: '25:20', end: '28:00', startMinutes: 1520, programKey: 'night', title: '심야 영어' }],
+  };
+
+  const triggers = computeUpcomingTriggers({
+    rules,
+    schedulesByChannel,
+    broadcastDateKey,
+    leadMinutes: 5,
+    firedAlerts: {},
+    nowMs,
+  });
+
+  assert.equal(triggers.length, 1);
+  assert.equal(triggers[0].slot.start, '25:20');
+  assert.equal(triggers[0].when, scheduleSlotToEpochMs(broadcastDateKey, '25:15'));
 });

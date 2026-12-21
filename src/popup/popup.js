@@ -1,12 +1,13 @@
 import { CHANNELS, MESSAGE_TYPES, TARGETS } from '../shared/constants.js';
 import { getApi, openTab, sendMessage } from '../shared/browser-api.js';
-import { findMatchingRule, resolveAlertEndTime, sortAlertRules } from '../shared/alerts.js';
+import { filterAlertsForSchedule, findMatchingRule, resolveAlertEndTime } from '../shared/alerts.js';
 import {
   findCurrentAndNextProgram,
   formatCompactTime,
   formatCompactTimeRange,
   formatCountdown,
   formatDisplayTimeRange,
+  getKoreanWeekday,
 } from '../shared/time-utils.js';
 
 const THEME_ORDER = ['system', 'light', 'dark'];
@@ -82,6 +83,7 @@ const els = {
   scheduleList: document.getElementById('schedule-list'),
   selectLeadMinutes: document.getElementById('select-lead-minutes'),
   selectAutoswitchMode: document.getElementById('select-autoswitch-mode'),
+  alertsSettingHint: document.getElementById('alerts-setting-hint'),
   btnTestNotif: document.getElementById('btn-test-notif'),
   alertsList: document.getElementById('alerts-list'),
   btnBmc: document.getElementById('btn-bmc'),
@@ -469,19 +471,72 @@ function renderSchedule() {
   }
 }
 
+const scheduleRequests = new Map();
+const scheduleFailed = new Set();
+
+function hasValidScheduleForToday(channelId) {
+  const entry = state.schedules[channelId];
+  if (!entry || !Array.isArray(entry.items)) return false;
+  const broadcastDateKey = state.full?.broadcastDateKey;
+  if (broadcastDateKey && entry.dateKey && entry.dateKey !== broadcastDateKey) {
+    return false;
+  }
+  return true;
+}
+
+function getAlertChannels(alerts) {
+  const channels = new Set();
+  for (const rule of alerts || []) {
+    if (rule?.channelId && CHANNELS[rule.channelId]) {
+      channels.add(rule.channelId);
+    }
+  }
+  return channels;
+}
+
 function renderAlerts() {
   const full = state.full;
   if (!full) return;
 
-  const alerts = sortAlertRules(full.alerts || []);
+  const allAlerts = Array.isArray(full.alerts) ? full.alerts : [];
   const settings = full.alertSettings || { leadMinutes: 0, autoSwitchMode: 'playing_only' };
+  const weekday = getKoreanWeekday(full.broadcastDateKey);
 
-  els.alertsCountBadge.textContent = String(alerts.length);
   els.selectLeadMinutes.value = String(settings.leadMinutes ?? 0);
   els.selectAutoswitchMode.value = settings.autoSwitchMode || 'playing_only';
+  if (els.alertsSettingHint) {
+    els.alertsSettingHint.textContent = weekday
+      ? `오늘(${weekday}) 방송되는 관심 방송만 표시됩니다.`
+      : '오늘 방송되는 관심 방송만 표시됩니다.';
+  }
+
+  const alertChannels = getAlertChannels(allAlerts);
+  const pendingChannels = [];
+  const failedChannels = [];
+  const schedulesByChannel = {};
+
+  for (const chId of alertChannels) {
+    if (hasValidScheduleForToday(chId)) {
+      schedulesByChannel[chId] = state.schedules[chId]?.items || [];
+    } else if (scheduleFailed.has(chId)) {
+      failedChannels.push(chId);
+    } else {
+      pendingChannels.push(chId);
+    }
+  }
+
+  const todayAlerts = filterAlertsForSchedule(allAlerts, schedulesByChannel);
+
+  if (allAlerts.length === 0) {
+    els.alertsCountBadge.textContent = '0';
+  } else if (pendingChannels.length > 0) {
+    els.alertsCountBadge.textContent = '…';
+  } else {
+    els.alertsCountBadge.textContent = String(todayAlerts.length);
+  }
 
   els.alertsList.innerHTML = '';
-  if (alerts.length === 0) {
+  if (allAlerts.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     empty.textContent = '등록된 관심 방송이 없습니다. 편성표나 현재 방송 카드의 🔔 버튼으로 추가하세요.';
@@ -489,12 +544,30 @@ function renderAlerts() {
     return;
   }
 
-  const schedulesByChannel = Object.fromEntries(
-    Object.entries(state.schedules).map(([chId, entry]) => [chId, entry?.items || []]),
-  );
+  if (pendingChannels.length > 0) {
+    const loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = '오늘 편성표를 확인하는 중...';
+    els.alertsList.appendChild(loading);
+    return;
+  }
+
+  if (todayAlerts.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    if (failedChannels.length > 0) {
+      empty.textContent = '오늘 편성표를 불러오지 못해 관심 방송을 확인할 수 없습니다. 새로고침해 주세요.';
+    } else {
+      empty.textContent = weekday
+        ? `오늘(${weekday}) 방송되는 관심 방송이 없습니다.`
+        : '오늘 방송되는 관심 방송이 없습니다.';
+    }
+    els.alertsList.appendChild(empty);
+    return;
+  }
 
   const fragment = document.createDocumentFragment();
-  for (const rule of alerts) {
+  for (const rule of todayAlerts) {
     const row = document.createElement('div');
     row.className = 'alert-row';
 
@@ -559,6 +632,13 @@ function renderAlerts() {
     fragment.appendChild(row);
   }
 
+  if (failedChannels.length > 0) {
+    const notice = document.createElement('div');
+    notice.className = 'alerts-notice';
+    notice.textContent = '일부 채널 편성표를 불러오지 못했습니다. 새로고침해 주세요.';
+    fragment.appendChild(notice);
+  }
+
   els.alertsList.appendChild(fragment);
 }
 
@@ -575,54 +655,92 @@ function renderAll() {
   renderAlerts();
 }
 
-const alertScheduleInFlight = new Set();
-
-async function ensureScheduleLoaded(channelId, force = false) {
-  if (!force && state.schedules[channelId]) return;
-  state.scheduleLoading = true;
-  renderSchedule();
-  try {
-    const entry = await callBg(MESSAGE_TYPES.GET_SCHEDULE, { channelId, force });
-    state.schedules[channelId] = entry;
-  } catch (error) {
-    showToast(error.message);
-  } finally {
-    state.scheduleLoading = false;
-    renderHero();
-    renderSchedule();
-    renderAlerts();
+function loadChannelSchedule(channelId, { force = false, silent = false } = {}) {
+  if (!CHANNELS[channelId]) return Promise.resolve(null);
+  if (!force && hasValidScheduleForToday(channelId)) {
+    return Promise.resolve(state.schedules[channelId]);
   }
+  if (!force && scheduleRequests.has(channelId)) {
+    return scheduleRequests.get(channelId);
+  }
+
+  scheduleFailed.delete(channelId);
+
+  let req;
+  req = callBg(MESSAGE_TYPES.GET_SCHEDULE, { channelId, force })
+    .then((entry) => {
+      state.schedules[channelId] = entry;
+      scheduleFailed.delete(channelId);
+      return entry;
+    })
+    .catch((error) => {
+      if (!hasValidScheduleForToday(channelId)) {
+        scheduleFailed.add(channelId);
+      }
+      if (!silent) {
+        showToast(error.message);
+      }
+      return null;
+    })
+    .finally(() => {
+      if (scheduleRequests.get(channelId) === req) {
+        scheduleRequests.delete(channelId);
+      }
+      state.scheduleLoading = scheduleRequests.has(state.selectedChannel);
+      renderHero();
+      renderSchedule();
+      renderAlerts();
+    });
+
+  scheduleRequests.set(channelId, req);
+  if (channelId === state.selectedChannel) {
+    state.scheduleLoading = true;
+    renderSchedule();
+  }
+  renderAlerts();
+  return req;
 }
 
-async function ensureAlertSchedulesLoaded() {
-  const alerts = state.full?.alerts || [];
-  const channelsNeeded = new Set();
-  for (const rule of alerts) {
-    if (!rule?.channelId || !CHANNELS[rule.channelId]) continue;
-    if (!rule.startTime || rule.endTime) continue;
-    if (state.schedules[rule.channelId] || alertScheduleInFlight.has(rule.channelId)) continue;
-    channelsNeeded.add(rule.channelId);
+function ensureScheduleLoaded(channelId, force = false) {
+  return loadChannelSchedule(channelId, { force, silent: false });
+}
+
+function ensureAlertSchedulesLoaded({ force = false, retryFailed = false, skipChannels = null } = {}) {
+  const alertChannels = getAlertChannels(state.full?.alerts);
+  const tasks = [];
+
+  for (const channelId of alertChannels) {
+    if (skipChannels?.has(channelId)) continue;
+    if (!force && hasValidScheduleForToday(channelId)) continue;
+    if (!force && !retryFailed && scheduleFailed.has(channelId)) continue;
+    tasks.push(loadChannelSchedule(channelId, { force, silent: true }));
   }
-  if (channelsNeeded.size === 0) return;
 
-  await Promise.all(
-    Array.from(channelsNeeded).map(async (channelId) => {
-      alertScheduleInFlight.add(channelId);
-      try {
-        const entry = await callBg(MESSAGE_TYPES.GET_SCHEDULE, { channelId, force: false });
-        state.schedules[channelId] = entry;
-      } catch {
-        // ignore background preload errors for legacy alert end-time resolution
-      } finally {
-        alertScheduleInFlight.delete(channelId);
-      }
-    }),
-  );
+  if (tasks.length === 0) return Promise.resolve();
+  return Promise.all(tasks);
+}
 
-  renderAlerts();
-  if (channelsNeeded.has(state.selectedChannel)) {
-    renderHero();
-    renderSchedule();
+function refreshStaleSchedulesIfNeeded() {
+  const broadcastDateKey = state.full?.broadcastDateKey;
+  if (!broadcastDateKey) return;
+
+  let hadStale = false;
+  for (const [chId, entry] of Object.entries(state.schedules)) {
+    if (entry?.dateKey && entry.dateKey !== broadcastDateKey) {
+      delete state.schedules[chId];
+      scheduleFailed.delete(chId);
+      hadStale = true;
+    }
+  }
+
+  if (hadStale) {
+    state.hasScrolledSchedule = {};
+    ensureScheduleLoaded(state.selectedChannel, true);
+    ensureAlertSchedulesLoaded({
+      force: true,
+      retryFailed: true,
+      skipChannels: new Set([state.selectedChannel]),
+    });
   }
 }
 
@@ -631,6 +749,7 @@ async function handleToggleAlert(input) {
     const res = await callBg(MESSAGE_TYPES.TOGGLE_ALERT, input);
     state.full = res;
     renderAll();
+    ensureAlertSchedulesLoaded({ retryFailed: true });
     if (res.toggleResult?.added) {
       showToast(`'${input.title}' 알림이 등록되었습니다.`);
     } else {
@@ -667,7 +786,7 @@ function setActiveTab(tabName) {
   els.panelSchedule.hidden = !isSchedule;
   els.panelAlerts.hidden = isSchedule;
   if (!isSchedule) {
-    ensureAlertSchedulesLoaded();
+    ensureAlertSchedulesLoaded({ retryFailed: true });
   }
 }
 
@@ -689,6 +808,7 @@ async function selectChannelView(chId, { syncBg = true } = {}) {
       state.full = await callBg(MESSAGE_TYPES.GET_FULL_STATE);
     }
     state.lastBackgroundSyncAt = Date.now();
+    refreshStaleSchedulesIfNeeded();
     renderAll();
   } catch (error) {
     showToast(error.message);
@@ -776,7 +896,14 @@ function bindEvents() {
   els.btnRefresh.addEventListener('click', async () => {
     try {
       state.full = await callBg(MESSAGE_TYPES.REFRESH_INFO);
-      await ensureScheduleLoaded(state.selectedChannel, true);
+      await Promise.all([
+        ensureScheduleLoaded(state.selectedChannel, true),
+        ensureAlertSchedulesLoaded({
+          force: true,
+          retryFailed: true,
+          skipChannels: new Set([state.selectedChannel]),
+        }),
+      ]);
       renderAll();
       showToast('방송 정보를 새로고침했습니다.');
     } catch (error) {
@@ -917,16 +1044,9 @@ function bindEvents() {
     if (message.type === MESSAGE_TYPES.STATE_UPDATED) {
       state.full = message.payload;
       state.lastBackgroundSyncAt = Date.now();
+      refreshStaleSchedulesIfNeeded();
       renderAll();
       ensureAlertSchedulesLoaded();
-      const loadedEntry = state.schedules[state.selectedChannel];
-      if (
-        loadedEntry?.dateKey &&
-        state.full?.broadcastDateKey &&
-        loadedEntry.dateKey !== state.full.broadcastDateKey
-      ) {
-        ensureScheduleLoaded(state.selectedChannel, true);
-      }
     } else if (message.type === MESSAGE_TYPES.SYNC_POPOUT_VIEW && isWindowMode) {
       const { channelId, tab } = message.payload || {};
       if (channelId && CHANNELS[channelId]) {
@@ -955,8 +1075,10 @@ async function init() {
           ? full.audio.channelId
           : full.lastChannel || 'radio';
     renderAll();
-    await ensureScheduleLoaded(state.selectedChannel);
-    ensureAlertSchedulesLoaded();
+    await Promise.all([
+      ensureScheduleLoaded(state.selectedChannel),
+      ensureAlertSchedulesLoaded({ retryFailed: true }),
+    ]);
   } catch (error) {
     showToast(error.message);
   }
@@ -989,15 +1111,9 @@ async function init() {
         const full = await callBg(MESSAGE_TYPES.GET_FULL_STATE);
         state.full = full;
         state.lastBackgroundSyncAt = Date.now();
+        refreshStaleSchedulesIfNeeded();
         renderAll();
-        const loadedEntry = state.schedules[state.selectedChannel];
-        if (
-          loadedEntry?.dateKey &&
-          full?.broadcastDateKey &&
-          loadedEntry.dateKey !== full.broadcastDateKey
-        ) {
-          await ensureScheduleLoaded(state.selectedChannel, true);
-        }
+        ensureAlertSchedulesLoaded();
       } catch {
         // ignore transient refresh errors in background window
       }

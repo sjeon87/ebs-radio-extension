@@ -181,6 +181,12 @@ test('popup markup, CSS layout, and script invariants hold', () => {
   assert.equal(js.includes('formatDisplayTimeRange'), true);
   assert.equal(js.includes('resolveAlertEndTime'), true);
   assert.equal(js.includes('schedule-time-end'), true);
+
+  // Alerts tab filters to today's schedule without a toggle and shows weekday hint
+  assert.match(html, /id="alerts-setting-hint"/);
+  assert.match(css, /\.alerts-notice\s*\{/);
+  assert.equal(js.includes('filterAlertsForSchedule'), true);
+  assert.equal(js.includes('getKoreanWeekday'), true);
 });
 
 test('browser-api window helpers and openTab focus target window', async () => {
@@ -344,6 +350,56 @@ test('background OPEN_POPOUT_WINDOW creates, reuses/focuses, and cleans up stand
       nowMs: now,
     });
     assert.equal(env.localStore[STORAGE_KEYS.alerts][0].endTime, '08:00');
+
+    // 7. Concurrent GET_SCHEDULE requests for radio and iradio preserve both channels in scheduleCache
+    const prevFetch = globalThis.fetch;
+    const makeScheduleHtml = (slug, title) => `
+      <div class="mov_list_a1">
+        <ul>
+          <li>
+            <div class="time"><span>07:40</span></div>
+            <div class="tit"><p><strong><a href="https://home.ebs.co.kr/${slug}">${title}</a></strong></p></div>
+          </li>
+        </ul>
+      </div>
+    `;
+    try {
+      globalThis.fetch = async (url) => {
+        const isIradio = String(url).includes('IRADIO');
+        await new Promise((r) => setTimeout(r, isIradio ? 15 : 5));
+        return {
+          ok: true,
+          text: async () =>
+            isIradio
+              ? makeScheduleHtml('easychina', '초급 중국어')
+              : makeScheduleHtml('powere', 'Power English'),
+        };
+      };
+
+      const [radioRes, iradioRes] = await Promise.all([
+        env.dispatchBgMessage(MESSAGE_TYPES.GET_SCHEDULE, { channelId: 'radio', force: true }),
+        env.dispatchBgMessage(MESSAGE_TYPES.GET_SCHEDULE, { channelId: 'iradio', force: true }),
+      ]);
+      assert.equal(radioRes.ok, true);
+      assert.equal(iradioRes.ok, true);
+      assert.equal(env.localStore[STORAGE_KEYS.scheduleCache].radio.items[0].programKey, 'powere');
+      assert.equal(env.localStore[STORAGE_KEYS.scheduleCache].iradio.items[0].programKey, 'easychina');
+
+      // 8. Non-forced GET_SCHEDULE falls back to stale same-day cache if network fails
+      env.localStore[STORAGE_KEYS.scheduleCache].radio.fetchedAt = 0;
+      globalThis.fetch = async () => {
+        throw new Error('offline');
+      };
+      const fallbackRes = await env.dispatchBgMessage(MESSAGE_TYPES.GET_SCHEDULE, {
+        channelId: 'radio',
+        force: false,
+      });
+      assert.equal(fallbackRes.ok, true);
+      assert.equal(fallbackRes.data.fromCache, true);
+      assert.equal(fallbackRes.data.items[0].programKey, 'powere');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   } finally {
     globalThis.chrome = prevChrome;
     globalThis.browser = prevBrowser;

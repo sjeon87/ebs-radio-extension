@@ -1,6 +1,7 @@
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BROADCAST_DAY_START_HOUR = 5;
+const KOREAN_WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -32,6 +33,26 @@ export function getBroadcastDateKey(nowMs = Date.now()) {
     return `${prev.year}-${pad2(prev.month)}-${pad2(prev.day)}`;
   }
   return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
+}
+
+/**
+ * Return Korean single-character weekday ('일'..'토') for a broadcastDateKey ("YYYY-MM-DD").
+ */
+export function getKoreanWeekday(broadcastDateKey) {
+  const dateMatch = String(broadcastDateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) return '';
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() + 1 !== month ||
+    d.getUTCDate() !== day
+  ) {
+    return '';
+  }
+  return KOREAN_WEEKDAYS[d.getUTCDay()] || '';
 }
 
 /**

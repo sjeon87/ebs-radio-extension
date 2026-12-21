@@ -9,6 +9,7 @@ import {
   formatDisplayTimeRange,
   getBroadcastDateKey,
   getBroadcastMinutes,
+  getKoreanWeekday,
   parseHhmmToMinutes,
   scheduleSlotToEpochMs,
 } from '../src/shared/time-utils.js';
@@ -103,4 +104,19 @@ test('findCurrentAndNextProgram calculates active program, next program, and pro
   assert.equal(res.next.title, '모닝 스페셜');
   assert.equal(res.progressPercent, 50);
   assert.equal(res.remainingMs, 10 * 60 * 1000);
+});
+
+test('getKoreanWeekday returns Korean weekday label for valid broadcastDateKey values', () => {
+  assert.equal(getKoreanWeekday('2026-12-20'), '일');
+  assert.equal(getKoreanWeekday('2026-12-21'), '월');
+  assert.equal(getKoreanWeekday('2026-12-22'), '화');
+  assert.equal(getKoreanWeekday('2026-12-23'), '수');
+  assert.equal(getKoreanWeekday('2026-12-24'), '목');
+  assert.equal(getKoreanWeekday('2026-12-25'), '금');
+  assert.equal(getKoreanWeekday('2026-12-26'), '토');
+
+  assert.equal(getKoreanWeekday('2026-02-31'), '');
+  assert.equal(getKoreanWeekday('invalid'), '');
+  assert.equal(getKoreanWeekday(''), '');
+  assert.equal(getKoreanWeekday(null), '');
 });

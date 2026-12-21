@@ -88,28 +88,36 @@ async function getScheduleCached(channelId, { force = false } = {}) {
 
   const broadcastDateKey = getBroadcastDateKey(Date.now());
   const stored = await storageLocalGet({ [STORAGE_KEYS.scheduleCache]: {} });
-  const cache = { ...(stored[STORAGE_KEYS.scheduleCache] || {}) };
+  const cache = stored[STORAGE_KEYS.scheduleCache] || {};
   const entry = cache[channelId];
-
-  if (
-    !force &&
-    entry &&
+  const hasSameDayCache =
+    Boolean(entry) &&
     entry.dateKey === broadcastDateKey &&
     Array.isArray(entry.items) &&
-    entry.items.length > 0 &&
-    Date.now() - (entry.fetchedAt || 0) < SCHEDULE_TTL_MS
-  ) {
+    entry.items.length > 0;
+
+  if (!force && hasSameDayCache && Date.now() - (entry.fetchedAt || 0) < SCHEDULE_TTL_MS) {
     return { items: entry.items, dateKey: entry.dateKey, fetchedAt: entry.fetchedAt, fromCache: true };
   }
 
-  const items = await fetchSchedule(channelId);
+  let items;
+  try {
+    items = await fetchSchedule(channelId);
+  } catch (error) {
+    if (!force && hasSameDayCache) {
+      return { items: entry.items, dateKey: entry.dateKey, fetchedAt: entry.fetchedAt, fromCache: true };
+    }
+    throw error;
+  }
+
   const nextEntry = {
     dateKey: broadcastDateKey,
     fetchedAt: Date.now(),
     items,
   };
-  cache[channelId] = nextEntry;
-  await storageLocalSet({ [STORAGE_KEYS.scheduleCache]: cache });
+  const latestStored = await storageLocalGet({ [STORAGE_KEYS.scheduleCache]: {} });
+  const nextCache = { ...(latestStored[STORAGE_KEYS.scheduleCache] || {}), [channelId]: nextEntry };
+  await storageLocalSet({ [STORAGE_KEYS.scheduleCache]: nextCache });
   return { ...nextEntry, fromCache: false };
 }
 
