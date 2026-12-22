@@ -4,6 +4,7 @@ import {
   filterAlertsForSchedule,
   findCurrentTimeLineIndex,
   findMatchingRule,
+  findOverlappingAlerts,
   isAlertRuleOnAir,
   resolveAlertEndTime,
 } from '../shared/alerts.js';
@@ -336,6 +337,17 @@ function scrollAlertsTargetIntoView(targetEl, options = {}) {
   scrollElementIntoListCenter(els.alertsList, targetEl, options);
 }
 
+function formatOverlapTooltip(conflicts, schedulesByChannel) {
+  if (!Array.isArray(conflicts) || conflicts.length === 0) return '';
+  const items = conflicts.map((other) => {
+    const chLabel = CHANNELS[other.channelId]?.badgeText || other.channelId;
+    const endTime = resolveAlertEndTime(other, schedulesByChannel);
+    const range = other.startTime ? ` (${formatDisplayTimeRange(other.startTime, endTime)})` : '';
+    return `[${chLabel}] ${other.title}${range}`;
+  });
+  return `방송 시간 겹침: ${items.join(', ')}`;
+}
+
 function createAlertsNowLine(nowMs) {
   const timeStr = formatKstTime(nowMs);
   const line = document.createElement('div');
@@ -618,6 +630,7 @@ function renderAlerts() {
 
   const nowLineIndex = findCurrentTimeLineIndex(todayAlerts, nowMs);
   const nowLineEl = nowLineIndex >= 0 ? createAlertsNowLine(nowMs) : null;
+  const overlappingById = findOverlappingAlerts(todayAlerts, schedulesByChannel);
   let firstCurrentRowEl = null;
 
   const fragment = document.createDocumentFragment();
@@ -627,6 +640,9 @@ function renderAlerts() {
     }
 
     const isCurrent = isAlertRuleOnAir(rule, schedulesByChannel, nowMs);
+    const conflicts = overlappingById.get(rule.id) || [];
+    const hasOverlap = conflicts.length > 0;
+    const overlapTooltip = hasOverlap ? formatOverlapTooltip(conflicts, schedulesByChannel) : '';
 
     const row = document.createElement('div');
     row.className = 'alert-row';
@@ -639,6 +655,9 @@ function renderAlerts() {
       if (!firstCurrentRowEl) {
         firstCurrentRowEl = row;
       }
+    }
+    if (hasOverlap) {
+      row.classList.add('is-overlap');
     }
 
     const info = document.createElement('div');
@@ -665,6 +684,15 @@ function renderAlerts() {
       liveTag.className = 'alert-onair-tag';
       liveTag.textContent = '방송 중';
       top.appendChild(liveTag);
+    }
+
+    if (hasOverlap) {
+      const overlapTag = document.createElement('span');
+      overlapTag.className = 'alert-overlap-tag';
+      overlapTag.textContent = '⚠ 겹침';
+      overlapTag.title = overlapTooltip;
+      overlapTag.setAttribute('aria-label', overlapTooltip);
+      top.appendChild(overlapTag);
     }
 
     const titleText = document.createElement('div');

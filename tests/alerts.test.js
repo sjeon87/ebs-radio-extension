@@ -7,6 +7,7 @@ import {
   findCurrentTimeLineIndex,
   findMatchingSlotForRule,
   findMatchingSlotsForRule,
+  findOverlappingAlerts,
   getAlertSortMinutes,
   isAlertRuleOnAir,
   pruneFiredAlerts,
@@ -542,4 +543,78 @@ test('findCurrentTimeLineIndex positions current-time indicator chronologically 
   // Any-time-only list -> index 0
   const anyOnly = sortedAlerts.filter((r) => r.startTime === null);
   assert.equal(findCurrentTimeLineIndex(anyOnly, scheduleSlotToEpochMs(broadcastDateKey, '12:00')), 0);
+});
+
+test('findOverlappingAlerts flags cross-channel, partial, midnight-crossing, and any-time overlaps while ignoring back-to-back slots', () => {
+  const schedulesByChannel = {
+    radio: [
+      { start: '07:40', end: '08:00', startMinutes: 460, endMinutes: 480, programKey: 'powere', title: 'Power English' },
+      { start: '08:00', end: '09:00', startMinutes: 480, endMinutes: 540, programKey: 'morning', title: '모닝 스페셜' },
+      { start: '19:00', end: '20:00', startMinutes: 1140, endMinutes: 1200, programKey: 'evening', title: '저녁 영어' },
+      { start: '23:40', end: '24:20', startMinutes: 1420, endMinutes: 1460, programKey: 'latefm', title: '심야 FM' },
+    ],
+    iradio: [
+      { start: '07:20', end: '07:38', startMinutes: 440, endMinutes: 458, programKey: 'easychina', title: '초급 중국어' },
+      { start: '08:00', end: '08:18', startMinutes: 480, endMinutes: 498, programKey: 'easywriting', title: 'Easy Writing' },
+      { start: '08:20', end: '08:38', startMinutes: 500, endMinutes: 518, programKey: 'mouth', title: '입이 트이는 영어' },
+      { start: '19:20', end: '19:38', startMinutes: 1160, endMinutes: 1178, programKey: 'easychina', title: '초급 중국어' },
+      { start: '24:00', end: '24:20', startMinutes: 1440, endMinutes: 1460, programKey: 'latebandi', title: '자정 반디' },
+    ],
+  };
+
+  const fmPowere = createAlertRule({ channelId: 'radio', programKey: 'powere', title: 'Power English', startTime: '07:40' });
+  const fmMorning = createAlertRule({ channelId: 'radio', programKey: 'morning', title: '모닝 스페셜', startTime: '08:00' });
+  const irWriting = createAlertRule({ channelId: 'iradio', programKey: 'easywriting', title: 'Easy Writing', startTime: '08:00' });
+  const irMouth = createAlertRule({ channelId: 'iradio', programKey: 'mouth', title: '입이 트이는 영어', startTime: '08:20' });
+  const fmEvening = createAlertRule({ channelId: 'radio', programKey: 'evening', title: '저녁 영어', startTime: '19:00' });
+  const irAnyChina = createAlertRule({ channelId: 'iradio', programKey: 'easychina', title: '초급 중국어', startTime: null });
+  const fmLate = createAlertRule({ channelId: 'radio', programKey: 'latefm', title: '심야 FM', startTime: '23:40' });
+  const irLateWrapped = createAlertRule({ channelId: 'iradio', programKey: 'latebandi', title: '자정 반디', startTime: '00:00' });
+
+  const alerts = sortAlertRules([
+    fmPowere,
+    fmMorning,
+    irWriting,
+    irMouth,
+    fmEvening,
+    irAnyChina,
+    fmLate,
+    irLateWrapped,
+  ]);
+
+  const conflicts = findOverlappingAlerts(alerts, schedulesByChannel);
+
+  // Back-to-back 07:40~08:00 and 08:00~09:00 do NOT overlap
+  assert.equal(conflicts.has(fmPowere.id), false);
+
+  // FM 08:00~09:00 overlaps BOTH 반디 08:00~08:18 and 반디 08:20~08:38
+  assert.deepEqual(
+    conflicts.get(fmMorning.id).map((r) => r.id),
+    [irWriting.id, irMouth.id],
+  );
+  // Bandi 08:00~08:18 and 08:20~08:38 each overlap only FM 08:00~09:00 (not each other)
+  assert.deepEqual(conflicts.get(irWriting.id).map((r) => r.id), [fmMorning.id]);
+  assert.deepEqual(conflicts.get(irMouth.id).map((r) => r.id), [fmMorning.id]);
+
+  // Any-time rule (07:20 & 19:20) overlaps FM 19:00~20:00 via its evening slot
+  assert.deepEqual(conflicts.get(fmEvening.id).map((r) => r.id), [irAnyChina.id]);
+  assert.deepEqual(conflicts.get(irAnyChina.id).map((r) => r.id), [fmEvening.id]);
+
+  // Midnight-crossing FM 23:40~24:20 overlaps wrapped Bandi 00:00~00:20
+  assert.deepEqual(conflicts.get(fmLate.id).map((r) => r.id), [irLateWrapped.id]);
+  assert.deepEqual(conflicts.get(irLateWrapped.id).map((r) => r.id), [fmLate.id]);
+
+  // Adjacent midnight boundary (23:40~24:00 vs 00:00~00:20) does NOT overlap
+  const noMidnightOverlap = findOverlappingAlerts(
+    [
+      createAlertRule({ channelId: 'radio', programKey: 'a', title: 'A', startTime: '23:40', endTime: '24:00' }),
+      createAlertRule({ channelId: 'iradio', programKey: 'b', title: 'B', startTime: '00:00', endTime: '00:20' }),
+    ],
+    null,
+  );
+  assert.equal(noMidnightOverlap.size, 0);
+
+  // Empty / single-item lists return empty map
+  assert.equal(findOverlappingAlerts([], schedulesByChannel).size, 0);
+  assert.equal(findOverlappingAlerts([fmMorning], schedulesByChannel).size, 0);
 });

@@ -179,6 +179,65 @@ export function isAlertRuleOnAir(rule, schedulesByChannel = null, nowMs = Date.n
   });
 }
 
+function getRuleBroadcastRanges(rule, schedulesByChannel = null) {
+  if (!rule || !rule.channelId || !rule.programKey) return [];
+  const schedule = schedulesByChannel?.[rule.channelId];
+  if (Array.isArray(schedule) && schedule.length > 0) {
+    const matchedSlots = findMatchingSlotsForRule(rule, schedulesByChannel);
+    return matchedSlots
+      .map((slot) => getSlotBroadcastRange(slot, schedule, rule.endTime))
+      .filter(Boolean);
+  }
+  if (rule.startTime && rule.endTime) {
+    const fallbackRange = getSlotBroadcastRange(
+      { start: rule.startTime, end: rule.endTime },
+      null,
+      rule.endTime,
+    );
+    return fallbackRange ? [fallbackRange] : [];
+  }
+  return [];
+}
+
+function doBroadcastRangesOverlap(rangeA, rangeB) {
+  return Boolean(
+    rangeA &&
+      rangeB &&
+      rangeA.startMin < rangeB.endMin &&
+      rangeB.startMin < rangeA.endMin,
+  );
+}
+
+export function findOverlappingAlerts(alerts, schedulesByChannel = null) {
+  const conflictsById = new Map();
+  if (!Array.isArray(alerts) || alerts.length < 2) return conflictsById;
+
+  const entries = alerts.map((rule) => ({
+    rule,
+    ranges: getRuleBroadcastRanges(rule, schedulesByChannel),
+  }));
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const a = entries[i];
+    if (!a.rule?.id || a.ranges.length === 0) continue;
+
+    for (let j = i + 1; j < entries.length; j += 1) {
+      const b = entries[j];
+      if (!b.rule?.id || a.rule.id === b.rule.id || b.ranges.length === 0) continue;
+
+      const overlaps = a.ranges.some((ra) => b.ranges.some((rb) => doBroadcastRangesOverlap(ra, rb)));
+      if (!overlaps) continue;
+
+      if (!conflictsById.has(a.rule.id)) conflictsById.set(a.rule.id, []);
+      if (!conflictsById.has(b.rule.id)) conflictsById.set(b.rule.id, []);
+      conflictsById.get(a.rule.id).push(b.rule);
+      conflictsById.get(b.rule.id).push(a.rule);
+    }
+  }
+
+  return conflictsById;
+}
+
 export function findCurrentTimeLineIndex(alerts, nowMs = Date.now()) {
   if (!Array.isArray(alerts) || alerts.length === 0) return -1;
   const nowBroadcastMin = getBroadcastMinutes(nowMs);
