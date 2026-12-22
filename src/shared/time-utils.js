@@ -80,6 +80,14 @@ export function getBroadcastMinutes(nowMs = Date.now()) {
 }
 
 /**
+ * Format KST clock time as "HH:MM" (e.g., "09:05", "01:20").
+ */
+export function formatKstTime(nowMs = Date.now()) {
+  const { hour, minute } = getKstParts(nowMs);
+  return `${pad2(hour)}:${pad2(minute)}`;
+}
+
+/**
  * Convert (broadcastDateKey "YYYY-MM-DD", slot "HH:MM") into UTC epoch milliseconds.
  * Hours >= 24 naturally roll forward into the next calendar day in KST.
  */

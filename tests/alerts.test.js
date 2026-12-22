@@ -4,8 +4,11 @@ import {
   computeUpcomingTriggers,
   createAlertRule,
   filterAlertsForSchedule,
+  findCurrentTimeLineIndex,
   findMatchingSlotForRule,
+  findMatchingSlotsForRule,
   getAlertSortMinutes,
+  isAlertRuleOnAir,
   pruneFiredAlerts,
   resolveAlertEndTime,
   shouldAutoSwitch,
@@ -426,4 +429,117 @@ test('computeUpcomingTriggers matches wrapped late-night rule startTime against 
   assert.equal(triggers.length, 1);
   assert.equal(triggers[0].slot.start, '25:20');
   assert.equal(triggers[0].when, scheduleSlotToEpochMs(broadcastDateKey, '25:15'));
+});
+
+test('isAlertRuleOnAir detects currently airing programs across channels, wrapped late-night slots, and any-time rules', () => {
+  const broadcastDateKey = '2026-12-22';
+  const schedulesByChannel = {
+    radio: [
+      { start: '07:40', end: '08:00', startMinutes: 460, endMinutes: 480, programKey: 'powere', title: 'Power English' },
+      { start: '08:00', end: '09:00', startMinutes: 480, endMinutes: 540, programKey: 'morning', title: '모닝 스페셜' },
+      { start: '23:40', end: '24:00', startMinutes: 1420, endMinutes: 1440, programKey: 'midnight', title: '자정 전 영어' },
+      { start: '25:20', end: '28:00', startMinutes: 1520, endMinutes: 1680, programKey: 'night', title: '심야 영어' },
+      { start: '28:00', end: null, startMinutes: 1680, endMinutes: 1740, programKey: 'offair', title: '정파3' },
+    ],
+    iradio: [
+      { start: '07:20', end: '07:38', startMinutes: 440, endMinutes: 458, programKey: 'easychina', title: '초급 중국어' },
+      { start: '08:00', end: '08:18', startMinutes: 480, endMinutes: 498, programKey: 'easywriting', title: 'Easy Writing' },
+      { start: '08:20', end: '08:38', startMinutes: 500, endMinutes: 518, programKey: 'mouth', title: '입이 트이는 영어' },
+      { start: '19:20', end: '19:38', startMinutes: 1160, endMinutes: 1178, programKey: 'easychina', title: '초급 중국어' },
+    ],
+  };
+
+  const fmPowere = createAlertRule({ channelId: 'radio', programKey: 'powere', title: 'Power English', startTime: '07:40' });
+  const fmMorning = createAlertRule({ channelId: 'radio', programKey: 'morning', title: '모닝 스페셜', startTime: '08:00', notify: false, enabled: false });
+  const fmMidnight = createAlertRule({ channelId: 'radio', programKey: 'midnight', title: '자정 전 영어', startTime: '23:40' });
+  const fmNightWrapped = createAlertRule({ channelId: 'radio', programKey: 'night', title: '심야 영어', startTime: '01:20' });
+  const fmLastSlot = createAlertRule({ channelId: 'radio', programKey: 'offair', title: '정파3', startTime: '28:00' });
+  const irWriting = createAlertRule({ channelId: 'iradio', programKey: 'easywriting', title: 'Easy Writing', startTime: '08:00' });
+  const irMouth = createAlertRule({ channelId: 'iradio', programKey: 'mouth', title: '입이 트이는 영어', startTime: '08:20' });
+  const irAnyChina = createAlertRule({ channelId: 'iradio', programKey: 'easychina', title: '초급 중국어', startTime: null });
+
+  // Boundary: 07:39 -> neither Power English nor morning
+  const t0739 = scheduleSlotToEpochMs(broadcastDateKey, '07:39');
+  assert.equal(isAlertRuleOnAir(fmPowere, schedulesByChannel, t0739), false);
+
+  // Exact start 07:40 -> Power English is on air
+  const t0740 = scheduleSlotToEpochMs(broadcastDateKey, '07:40');
+  assert.equal(isAlertRuleOnAir(fmPowere, schedulesByChannel, t0740), true);
+  assert.equal(isAlertRuleOnAir(fmMorning, schedulesByChannel, t0740), false);
+
+  // Exact end 08:00 -> Power English ended; BOTH FM 모닝 스페셜 (even if toggles disabled) and 반디 Easy Writing are on air
+  const t0800 = scheduleSlotToEpochMs(broadcastDateKey, '08:00');
+  assert.equal(isAlertRuleOnAir(fmPowere, schedulesByChannel, t0800), false);
+  assert.equal(isAlertRuleOnAir(fmMorning, schedulesByChannel, t0800), true);
+  assert.equal(isAlertRuleOnAir(irWriting, schedulesByChannel, t0800), true);
+
+  // 08:18 (campaign gap on Bandi) -> Easy Writing ended, 입이 트이는 영어 not started, FM 모닝 스페셜 still on air
+  const t0818 = scheduleSlotToEpochMs(broadcastDateKey, '08:18');
+  assert.equal(isAlertRuleOnAir(fmMorning, schedulesByChannel, t0818), true);
+  assert.equal(isAlertRuleOnAir(irWriting, schedulesByChannel, t0818), false);
+  assert.equal(isAlertRuleOnAir(irMouth, schedulesByChannel, t0818), false);
+
+  // 08:25 -> BOTH FM 모닝 스페셜 and 반디 입이 트이는 영어 are on air
+  const t0825 = scheduleSlotToEpochMs(broadcastDateKey, '08:25');
+  assert.equal(isAlertRuleOnAir(fmMorning, schedulesByChannel, t0825), true);
+  assert.equal(isAlertRuleOnAir(irMouth, schedulesByChannel, t0825), true);
+
+  // Any-time rule matches BOTH morning (07:20) and evening rebroadcast (19:20) slots
+  assert.equal(findMatchingSlotsForRule(irAnyChina, schedulesByChannel).length, 2);
+  assert.equal(isAlertRuleOnAir(irAnyChina, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '07:25')), true);
+  assert.equal(isAlertRuleOnAir(irAnyChina, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '12:00')), false);
+  assert.equal(isAlertRuleOnAir(irAnyChina, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '19:25')), true);
+
+  // Midnight boundary and late-night wrapped startTime ("01:20" matching "25:20")
+  assert.equal(isAlertRuleOnAir(fmMidnight, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '23:55')), true);
+  assert.equal(isAlertRuleOnAir(fmMidnight, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '24:00')), false);
+  assert.equal(isAlertRuleOnAir(fmNightWrapped, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '25:30')), true);
+  assert.equal(isAlertRuleOnAir(fmNightWrapped, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '28:00')), false);
+  assert.equal(isAlertRuleOnAir(fmLastSlot, schedulesByChannel, scheduleSlotToEpochMs(broadcastDateKey, '28:30')), true);
+
+  // Missing schedule returns false cleanly
+  assert.equal(isAlertRuleOnAir(fmPowere, {}, t0740), false);
+});
+
+test('findCurrentTimeLineIndex positions current-time indicator chronologically across broadcast day', () => {
+  const broadcastDateKey = '2026-12-22';
+  const sortedAlerts = sortAlertRules([
+    createAlertRule({ channelId: 'radio', programKey: 'powere', title: 'Power English', startTime: '07:40' }),
+    createAlertRule({ channelId: 'radio', programKey: 'morning', title: '모닝 스페셜', startTime: '08:00' }),
+    createAlertRule({ channelId: 'iradio', programKey: 'easywriting', title: 'Easy Writing', startTime: '08:00' }),
+    createAlertRule({ channelId: 'iradio', programKey: 'mouth', title: '입이 트이는 영어', startTime: '08:20' }),
+    createAlertRule({ channelId: 'radio', programKey: 'night', title: '심야 영어', startTime: '01:20' }),
+    createAlertRule({ channelId: 'iradio', programKey: 'easychina', title: '초급 중국어', startTime: null }),
+  ]);
+
+  assert.equal(findCurrentTimeLineIndex([], scheduleSlotToEpochMs(broadcastDateKey, '08:00')), -1);
+
+  // Before first alert -> top (index 0)
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '06:30')), 0);
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '07:39')), 0);
+
+  // At 07:40 (start of first alert) and 07:50 -> between 07:40 (idx 0) and 08:00 (idx 1)
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '07:40')), 1);
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '07:50')), 1);
+
+  // At 08:00 and 08:15 -> after BOTH 08:00 alerts (FM & Bandi), before 08:20 (idx 3)
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '08:00')), 3);
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '08:15')), 3);
+
+  // At 08:25 -> after 08:20 (idx 3), before wrapped late-night 01:20 (idx 4)
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '08:25')), 4);
+
+  // At 23:55 -> still before wrapped late-night 01:20 (idx 4)
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '23:55')), 4);
+
+  // At 01:25 next calendar day (25:25 broadcast time) -> after 01:20 (idx 4), before any-time rule (idx 5)
+  assert.equal(findCurrentTimeLineIndex(sortedAlerts, scheduleSlotToEpochMs(broadcastDateKey, '25:25')), 5);
+
+  // Without any-time rules, after last timed alert -> alerts.length (bottom of list)
+  const timedOnly = sortedAlerts.filter((r) => r.startTime !== null);
+  assert.equal(findCurrentTimeLineIndex(timedOnly, scheduleSlotToEpochMs(broadcastDateKey, '26:00')), timedOnly.length);
+
+  // Any-time-only list -> index 0
+  const anyOnly = sortedAlerts.filter((r) => r.startTime === null);
+  assert.equal(findCurrentTimeLineIndex(anyOnly, scheduleSlotToEpochMs(broadcastDateKey, '12:00')), 0);
 });

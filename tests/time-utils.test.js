@@ -7,6 +7,7 @@ import {
   formatCountdown,
   formatDisplayTime,
   formatDisplayTimeRange,
+  formatKstTime,
   getBroadcastDateKey,
   getBroadcastMinutes,
   getKoreanWeekday,
@@ -119,4 +120,15 @@ test('getKoreanWeekday returns Korean weekday label for valid broadcastDateKey v
   assert.equal(getKoreanWeekday('invalid'), '');
   assert.equal(getKoreanWeekday(''), '');
   assert.equal(getKoreanWeekday(null), '');
+});
+
+test('formatKstTime formats UTC timestamps as HH:MM in KST', () => {
+  // 2026-12-22 09:05 KST = 2026-12-22 00:05 UTC
+  assert.equal(formatKstTime(Date.UTC(2026, 11, 22, 0, 5, 30)), '09:05');
+  // 2026-12-22 00:00 KST = 2026-12-21 15:00 UTC
+  assert.equal(formatKstTime(Date.UTC(2026, 11, 21, 15, 0, 0)), '00:00');
+  // 2026-12-22 01:25 KST = 2026-12-21 16:25 UTC
+  assert.equal(formatKstTime(Date.UTC(2026, 11, 21, 16, 25, 0)), '01:25');
+  // 2026-12-22 23:59 KST = 2026-12-22 14:59 UTC
+  assert.equal(formatKstTime(Date.UTC(2026, 11, 22, 14, 59, 0)), '23:59');
 });

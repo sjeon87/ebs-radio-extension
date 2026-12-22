@@ -1,12 +1,21 @@
 import { CHANNELS, MESSAGE_TYPES, TARGETS } from '../shared/constants.js';
 import { getApi, openTab, sendMessage } from '../shared/browser-api.js';
-import { filterAlertsForSchedule, findMatchingRule, resolveAlertEndTime } from '../shared/alerts.js';
+import {
+  filterAlertsForSchedule,
+  findCurrentTimeLineIndex,
+  findMatchingRule,
+  isAlertRuleOnAir,
+  resolveAlertEndTime,
+} from '../shared/alerts.js';
 import {
   findCurrentAndNextProgram,
   formatCompactTime,
   formatCompactTimeRange,
   formatCountdown,
   formatDisplayTimeRange,
+  formatKstTime,
+  getBroadcastDateKey,
+  getBroadcastMinutes,
   getKoreanWeekday,
 } from '../shared/time-utils.js';
 
@@ -30,7 +39,9 @@ const state = {
   schedules: {},
   scheduleLoading: false,
   hasScrolledSchedule: {},
+  hasScrolledAlerts: false,
   lastRenderedCurrentSlotKey: null,
+  lastRenderedAlertsMinuteKey: null,
   lastBackgroundSyncAt: 0,
 };
 
@@ -303,19 +314,55 @@ function renderSleepTimer() {
   });
 }
 
-function scrollScheduleRowIntoView(rowEl, { smooth = false } = {}) {
-  if (!rowEl || !els.scheduleList) return;
-  const list = els.scheduleList;
-  const listRect = list.getBoundingClientRect();
-  const rowRect = rowEl.getBoundingClientRect();
+function scrollElementIntoListCenter(listEl, targetEl, { smooth = false } = {}) {
+  if (!listEl || !targetEl) return;
+  const listRect = listEl.getBoundingClientRect();
+  const targetRect = targetEl.getBoundingClientRect();
   const targetTop =
-    list.scrollTop + (rowRect.top - listRect.top) - (list.clientHeight - rowRect.height) / 2;
-  const clampedTop = Math.max(0, Math.min(targetTop, Math.max(0, list.scrollHeight - list.clientHeight)));
-  if (smooth && typeof list.scrollTo === 'function') {
-    list.scrollTo({ top: clampedTop, behavior: 'smooth' });
+    listEl.scrollTop + (targetRect.top - listRect.top) - (listEl.clientHeight - targetRect.height) / 2;
+  const clampedTop = Math.max(0, Math.min(targetTop, Math.max(0, listEl.scrollHeight - listEl.clientHeight)));
+  if (smooth && typeof listEl.scrollTo === 'function') {
+    listEl.scrollTo({ top: clampedTop, behavior: 'smooth' });
   } else {
-    list.scrollTop = clampedTop;
+    listEl.scrollTop = clampedTop;
   }
+}
+
+function scrollScheduleRowIntoView(rowEl, options = {}) {
+  scrollElementIntoListCenter(els.scheduleList, rowEl, options);
+}
+
+function scrollAlertsTargetIntoView(targetEl, options = {}) {
+  scrollElementIntoListCenter(els.alertsList, targetEl, options);
+}
+
+function createAlertsNowLine(nowMs) {
+  const timeStr = formatKstTime(nowMs);
+  const line = document.createElement('div');
+  line.className = 'alerts-now-line';
+  line.setAttribute('role', 'separator');
+  line.setAttribute('aria-label', `현재 시각 ${timeStr} (KST)`);
+  line.title = `현재 시각 ${timeStr} (KST)`;
+
+  const badge = document.createElement('span');
+  badge.className = 'alerts-now-badge';
+
+  const dot = document.createElement('span');
+  dot.className = 'alerts-now-dot';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const label = document.createElement('span');
+  label.className = 'alerts-now-label';
+  label.textContent = `현재 ${timeStr}`;
+
+  badge.append(dot, label);
+
+  const ruleEl = document.createElement('span');
+  ruleEl.className = 'alerts-now-rule';
+  ruleEl.setAttribute('aria-hidden', 'true');
+
+  line.append(badge, ruleEl);
+  return line;
 }
 
 function renderSchedule() {
@@ -498,6 +545,9 @@ function renderAlerts() {
   const full = state.full;
   if (!full) return;
 
+  const nowMs = Date.now();
+  state.lastRenderedAlertsMinuteKey = `${getBroadcastDateKey(nowMs)}:${getBroadcastMinutes(nowMs)}`;
+
   const allAlerts = Array.isArray(full.alerts) ? full.alerts : [];
   const settings = full.alertSettings || { leadMinutes: 0, autoSwitchMode: 'playing_only' };
   const weekday = getKoreanWeekday(full.broadcastDateKey);
@@ -566,10 +616,30 @@ function renderAlerts() {
     return;
   }
 
+  const nowLineIndex = findCurrentTimeLineIndex(todayAlerts, nowMs);
+  const nowLineEl = nowLineIndex >= 0 ? createAlertsNowLine(nowMs) : null;
+  let firstCurrentRowEl = null;
+
   const fragment = document.createDocumentFragment();
-  for (const rule of todayAlerts) {
+  todayAlerts.forEach((rule, index) => {
+    if (nowLineEl && index === nowLineIndex) {
+      fragment.appendChild(nowLineEl);
+    }
+
+    const isCurrent = isAlertRuleOnAir(rule, schedulesByChannel, nowMs);
+
     const row = document.createElement('div');
     row.className = 'alert-row';
+    row.dataset.channel = rule.channelId;
+    if (nowLineEl && index + 1 === nowLineIndex) {
+      row.classList.add('before-now-line');
+    }
+    if (isCurrent) {
+      row.classList.add('is-current');
+      if (!firstCurrentRowEl) {
+        firstCurrentRowEl = row;
+      }
+    }
 
     const info = document.createElement('div');
     info.className = 'alert-row-info';
@@ -589,6 +659,13 @@ function renderAlerts() {
       : '모든 시간';
 
     top.append(chPill, timeText);
+
+    if (isCurrent) {
+      const liveTag = document.createElement('span');
+      liveTag.className = 'alert-onair-tag';
+      liveTag.textContent = '방송 중';
+      top.appendChild(liveTag);
+    }
 
     const titleText = document.createElement('div');
     titleText.className = 'alert-title-text';
@@ -630,6 +707,10 @@ function renderAlerts() {
     actions.append(notifyBtn, autoBtn, delBtn);
     row.append(info, actions);
     fragment.appendChild(row);
+  });
+
+  if (nowLineEl && nowLineIndex === todayAlerts.length) {
+    fragment.appendChild(nowLineEl);
   }
 
   if (failedChannels.length > 0) {
@@ -640,6 +721,16 @@ function renderAlerts() {
   }
 
   els.alertsList.appendChild(fragment);
+
+  if (state.activeTab === 'alerts' && !state.hasScrolledAlerts) {
+    state.hasScrolledAlerts = true;
+    const focusTarget = nowLineEl || firstCurrentRowEl;
+    if (focusTarget) {
+      requestAnimationFrame(() => {
+        scrollAlertsTargetIntoView(focusTarget);
+      });
+    }
+  }
 }
 
 function renderAll() {
@@ -735,6 +826,7 @@ function refreshStaleSchedulesIfNeeded() {
 
   if (hadStale) {
     state.hasScrolledSchedule = {};
+    state.hasScrolledAlerts = false;
     ensureScheduleLoaded(state.selectedChannel, true);
     ensureAlertSchedulesLoaded({
       force: true,
@@ -786,6 +878,8 @@ function setActiveTab(tabName) {
   els.panelSchedule.hidden = !isSchedule;
   els.panelAlerts.hidden = isSchedule;
   if (!isSchedule) {
+    state.hasScrolledAlerts = false;
+    renderAlerts();
     ensureAlertSchedulesLoaded({ retryFailed: true });
   }
 }
@@ -1085,6 +1179,7 @@ async function init() {
 
   setInterval(() => {
     if (!state.full) return;
+    const nowMs = Date.now();
     renderSleepTimer();
     renderHero();
     const chId = state.selectedChannel;
@@ -1093,13 +1188,21 @@ async function init() {
       const timing = findCurrentAndNextProgram(
         scheduleItems,
         state.full.nowPlaying?.[chId],
-        Date.now(),
+        nowMs,
       );
       const slotKey = `${chId}:${timing.currentIndex}`;
       if (state.lastRenderedCurrentSlotKey !== null && state.lastRenderedCurrentSlotKey !== slotKey) {
         renderSchedule();
       }
       state.lastRenderedCurrentSlotKey = slotKey;
+    }
+
+    const alertsMinuteKey = `${getBroadcastDateKey(nowMs)}:${getBroadcastMinutes(nowMs)}`;
+    if (
+      state.lastRenderedAlertsMinuteKey !== null &&
+      state.lastRenderedAlertsMinuteKey !== alertsMinuteKey
+    ) {
+      renderAlerts();
     }
   }, 1000);
 

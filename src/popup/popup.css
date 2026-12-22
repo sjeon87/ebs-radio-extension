@@ -15,6 +15,9 @@
   --active-soft: var(--radio-soft);
   --danger: #dc2626;
   --danger-soft: #fee2e2;
+  --now-line: #ef4444;
+  --now-line-soft: rgba(239, 68, 68, 0.11);
+  --onair-tag-text: #ffffff;
   --warning: #d97706;
   --success: #16a34a;
   --shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
@@ -35,6 +38,9 @@
     --iradio-soft: rgba(20, 184, 166, 0.16);
     --danger: #f87171;
     --danger-soft: rgba(239, 68, 68, 0.18);
+    --now-line: #f87171;
+    --now-line-soft: rgba(248, 113, 113, 0.16);
+    --onair-tag-text: #0f1420;
     --warning: #fbbf24;
     --success: #4ade80;
     --shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
@@ -55,6 +61,9 @@ html[data-theme='dark'] {
   --iradio-soft: rgba(20, 184, 166, 0.16);
   --danger: #f87171;
   --danger-soft: rgba(239, 68, 68, 0.18);
+  --now-line: #f87171;
+  --now-line-soft: rgba(248, 113, 113, 0.16);
+  --onair-tag-text: #0f1420;
   --warning: #fbbf24;
   --success: #4ade80;
   --shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
@@ -978,6 +987,8 @@ input {
 }
 
 .alert-row {
+  --row-accent: var(--active-accent);
+  --row-soft: var(--active-soft);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -986,8 +997,42 @@ input {
   border-bottom: 1px solid var(--border);
 }
 
-.alert-row:last-child {
+.alert-row[data-channel='radio'] {
+  --row-accent: var(--radio-accent);
+  --row-soft: var(--radio-soft);
+}
+
+.alert-row[data-channel='iradio'] {
+  --row-accent: var(--iradio-accent);
+  --row-soft: var(--iradio-soft);
+}
+
+.alert-row:last-child,
+.alert-row.before-now-line {
   border-bottom: none;
+}
+
+.alert-row.is-current {
+  background: var(--row-soft);
+  box-shadow: inset 3px 0 0 var(--row-accent);
+}
+
+.alert-row.is-current .alert-ch-pill {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--row-accent) 32%, transparent);
+}
+
+.alert-row.is-current .alert-time-text {
+  color: var(--row-accent);
+  font-weight: 700;
+}
+
+.alert-row.is-current .alert-title-text {
+  font-weight: 700;
+}
+
+.alert-row.is-current .toggle-pill:not(.on) {
+  background: var(--surface);
 }
 
 .alert-row-info {
@@ -1002,9 +1047,11 @@ input {
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
 }
 
 .alert-ch-pill {
+  flex-shrink: 0;
   font-size: 9.5px;
   font-weight: 800;
   padding: 1px 5px;
@@ -1022,10 +1069,97 @@ input {
 }
 
 .alert-time-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.alert-onair-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.2;
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  background: var(--row-accent);
+  color: var(--onair-tag-text);
+  letter-spacing: -0.01em;
+}
+
+.alert-onair-tag::before {
+  content: '';
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: livePulse 1.6s ease-in-out infinite;
+}
+
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.alerts-now-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  background: var(--surface);
+  user-select: none;
+}
+
+.alerts-now-line:first-child {
+  padding-top: 5px;
+}
+
+.alerts-now-line:last-child {
+  padding-bottom: 5px;
+}
+
+.alerts-now-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 1px 6px 1px 5px;
+  border-radius: 999px;
+  background: var(--now-line-soft);
+  color: var(--now-line);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.alerts-now-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--now-line);
+  flex-shrink: 0;
+}
+
+.alerts-now-rule {
+  flex: 1;
+  height: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--now-line) 0%,
+    color-mix(in srgb, var(--now-line) 55%, transparent) 100%
+  );
 }
 
 .alert-title-text {

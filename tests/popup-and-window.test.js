@@ -187,6 +187,17 @@ test('popup markup, CSS layout, and script invariants hold', () => {
   assert.match(css, /\.alerts-notice\s*\{/);
   assert.equal(js.includes('filterAlertsForSchedule'), true);
   assert.equal(js.includes('getKoreanWeekday'), true);
+
+  // Alerts tab highlights currently airing programs and renders a current-time indicator line
+  assert.match(css, /\.alert-row\.is-current\s*\{/);
+  assert.match(css, /\.alert-onair-tag\s*\{/);
+  assert.match(css, /\.alerts-now-line\s*\{/);
+  assert.equal(js.includes('isAlertRuleOnAir'), true);
+  assert.equal(js.includes('findCurrentTimeLineIndex'), true);
+  assert.equal(js.includes('createAlertsNowLine'), true);
+  assert.equal(js.includes('formatKstTime'), true);
+  assert.equal(js.includes('alert-onair-tag'), true);
+  assert.equal(js.includes('alerts-now-line'), true);
 });
 
 test('browser-api window helpers and openTab focus target window', async () => {

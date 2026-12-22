@@ -1,13 +1,18 @@
 import { ALARM_NAMES, CHANNEL_ORDER, DEFAULT_ALERT_SETTINGS } from './constants.js';
-import { getKstParts, parseHhmmToMinutes, scheduleSlotToEpochMs } from './time-utils.js';
+import { getBroadcastMinutes, getKstParts, parseHhmmToMinutes, scheduleSlotToEpochMs } from './time-utils.js';
 
 const BROADCAST_DAY_START_MINUTES = 5 * 60;
 const MINUTES_PER_DAY = 24 * 60;
 
+function normalizeBroadcastMinutes(minutes) {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes)) return null;
+  return minutes < BROADCAST_DAY_START_MINUTES ? minutes + MINUTES_PER_DAY : minutes;
+}
+
 export function getAlertSortMinutes(startTime) {
   const mins = parseHhmmToMinutes(startTime);
   if (mins === null) return Number.POSITIVE_INFINITY;
-  return mins < BROADCAST_DAY_START_MINUTES ? mins + MINUTES_PER_DAY : mins;
+  return normalizeBroadcastMinutes(mins);
 }
 
 export function sortAlertRules(alerts) {
@@ -99,23 +104,86 @@ function doesSlotMatchRuleTime(slot, startTime) {
   return slotMin !== null && slotMin % MINUTES_PER_DAY === ruleMin % MINUTES_PER_DAY;
 }
 
-export function findMatchingSlotForRule(rule, schedulesByChannel = null) {
-  if (!rule || !rule.channelId || !rule.programKey) return null;
+export function findMatchingSlotsForRule(rule, schedulesByChannel = null) {
+  if (!rule || !rule.channelId || !rule.programKey) return [];
   const schedule = schedulesByChannel?.[rule.channelId];
-  if (!Array.isArray(schedule) || schedule.length === 0) return null;
+  if (!Array.isArray(schedule) || schedule.length === 0) return [];
 
   if (rule.startTime) {
     const exactSlot = schedule.find(
       (slot) => slot && slot.programKey === rule.programKey && slot.start === rule.startTime,
     );
-    if (exactSlot) return exactSlot;
+    if (exactSlot) return [exactSlot];
   }
 
-  return (
-    schedule.find(
-      (slot) => slot && slot.programKey === rule.programKey && doesSlotMatchRuleTime(slot, rule.startTime),
-    ) || null
+  return schedule.filter(
+    (slot) => slot && slot.programKey === rule.programKey && doesSlotMatchRuleTime(slot, rule.startTime),
   );
+}
+
+export function findMatchingSlotForRule(rule, schedulesByChannel = null) {
+  return findMatchingSlotsForRule(rule, schedulesByChannel)[0] || null;
+}
+
+function getSlotBroadcastRange(slot, schedule = null, fallbackEndTime = null) {
+  if (!slot) return null;
+  const rawStart =
+    typeof slot.startMinutes === 'number'
+      ? slot.startMinutes
+      : parseHhmmToMinutes(slot.start);
+  const startMin = normalizeBroadcastMinutes(rawStart);
+  if (startMin === null) return null;
+
+  let rawEnd =
+    typeof slot.endMinutes === 'number'
+      ? slot.endMinutes
+      : parseHhmmToMinutes(slot.end);
+
+  if (rawEnd === null && Array.isArray(schedule)) {
+    const idx = schedule.indexOf(slot);
+    if (idx !== -1 && idx + 1 < schedule.length) {
+      const nextSlot = schedule[idx + 1];
+      rawEnd =
+        typeof nextSlot?.startMinutes === 'number'
+          ? nextSlot.startMinutes
+          : parseHhmmToMinutes(nextSlot?.start);
+    }
+  }
+
+  if (rawEnd === null && fallbackEndTime) {
+    rawEnd = parseHhmmToMinutes(fallbackEndTime);
+  }
+
+  let endMin = normalizeBroadcastMinutes(rawEnd);
+  if (endMin === null) {
+    endMin = Math.max(startMin + 60, BROADCAST_DAY_START_MINUTES + MINUTES_PER_DAY);
+  } else if (endMin <= startMin) {
+    endMin += MINUTES_PER_DAY;
+  }
+
+  return { startMin, endMin };
+}
+
+export function isAlertRuleOnAir(rule, schedulesByChannel = null, nowMs = Date.now()) {
+  if (!rule || !rule.channelId || !rule.programKey) return false;
+  const schedule = schedulesByChannel?.[rule.channelId];
+  if (!Array.isArray(schedule) || schedule.length === 0) return false;
+
+  const matchedSlots = findMatchingSlotsForRule(rule, schedulesByChannel);
+  if (matchedSlots.length === 0) return false;
+
+  const nowBroadcastMin = getBroadcastMinutes(nowMs);
+  return matchedSlots.some((slot) => {
+    const range = getSlotBroadcastRange(slot, schedule, rule.endTime);
+    return Boolean(range && nowBroadcastMin >= range.startMin && nowBroadcastMin < range.endMin);
+  });
+}
+
+export function findCurrentTimeLineIndex(alerts, nowMs = Date.now()) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return -1;
+  const nowBroadcastMin = getBroadcastMinutes(nowMs);
+  const idx = alerts.findIndex((rule) => getAlertSortMinutes(rule?.startTime) > nowBroadcastMin);
+  return idx === -1 ? alerts.length : idx;
 }
 
 export function filterAlertsForSchedule(alerts, schedulesByChannel = null) {
